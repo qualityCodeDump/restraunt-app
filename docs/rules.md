@@ -1,7 +1,7 @@
 # Project Rules: Restaurant Ordering Platform (MVP Demo)
 
 **Status:** Active — single source of truth  
-**Derived from:** `Restaurant Ordering Platform MVP Workflows.md` (updated 27 Dec 2026)  
+**Derived from:** `docs/workflows.md` (`Restaurant Ordering Platform MVP Workflows.md`, updated 27 Dec 2026 — not yet committed to repo)  
 **Purpose:** Guide AI-assisted development in Google AI Studio from initial setup through demo completion, without creating unnecessary migration work for production.
 
 > If anything in a prompt conflicts with this file, **this file wins**. If a requirement is missing from both this file and the workflows document, **ask the human before implementing.**
@@ -156,10 +156,13 @@ Cloud Functions · Cloud Storage · FCM · Firestore realtime listeners (require
 - Every prompt that creates or changes functionality must include:
   - new test cases for the created/changed functionality
   - a full run of all existing test cases (regression), not only the new ones
-- Maintain a persistent `tests/test-cases.md` with IDs (e.g. `TC-M0-01`), feature, steps, and expected result.
+- Maintain a persistent `docs/test-cases.md` with IDs (e.g. `TC-M0-01`), feature, steps, and expected result.
 - A milestone cannot be marked complete if any existing test case fails.
 - Test results must be reported as a table: ID, description, pass/fail, notes.
 - If a previously passing case breaks, treat it as a blocker and fix before continuing.
+
+#### Milestone-file pattern
+Every milestone has a `docs/M<number>.md` containing niche specifications and that milestone's test cases. All milestone test cases are part of the regression run.
 
 ---
 

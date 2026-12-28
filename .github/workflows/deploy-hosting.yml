@@ -1,0 +1,57 @@
+name: Deploy Firebase Hosting
+
+# Deploys ONLY Firebase Hosting (channelId: live) for project gen-lang-client-0751534156.
+# Never deploys or modifies Firestore rules, Firestore data, or Firebase Authentication.
+# Auth: GitHub Actions secret FIREBASE_SERVICE_ACCOUNT (dedicated Hosting-only service account).
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    name: Check, Build & Deploy Hosting
+    runs-on: ubuntu-latest
+    # Ensures workflow_dispatch can only deploy production from main
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      # Uses --legacy-peer-deps due to upstream peer mismatches in locked M0 deps
+      # (vite@8 optional peer esbuild vs ^0.25.0; @firebase/eslint-plugin-security-rules vs typescript@^7.0.2).
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Type check (tsc --noEmit)
+        run: npm run lint
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
+      - name: Build production SPA
+        run: npm run build
+
+      - name: Deploy dist/ to Firebase Hosting (live)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          projectId: gen-lang-client-0751534156
