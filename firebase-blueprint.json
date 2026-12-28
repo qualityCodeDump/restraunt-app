@@ -1,0 +1,48 @@
+{
+  "entities": {
+    "Healthcheck": {
+      "title": "Healthcheck",
+      "description": "TEMPORARY M0 verification document only. Contains no PII. Remove or tighten in Milestone M1.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["ok"],
+          "description": "Fixed verification status marker."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Short human-readable verification message."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated user who created the record."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["m0-landing"],
+          "description": "Origin screen identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (UTC) enforced by Security Rules (request.time)."
+        }
+      },
+      "required": ["status", "message", "uid", "source", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/healthcheck/{docId}": {
+      "schema": {
+        "$ref": "#/entities/Healthcheck"
+      },
+      "description": "TEMPORARY M0 connectivity verification collection. Public get allowed; authenticated verified create only. Remove or tighten in M1."
+    }
+  }
+}

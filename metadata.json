@@ -1,0 +1,6 @@
+{
+  "name": "Restaurant Ordering Platform (MVP Demo)",
+  "description": "Multi-tenant restaurant ordering platform MVP demo built strictly to rules.md milestones on Firebase Spark.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

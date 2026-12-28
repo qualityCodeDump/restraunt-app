@@ -1,0 +1,284 @@
+# Project Rules: Restaurant Ordering Platform (MVP Demo)
+
+**Status:** Active — single source of truth  
+**Derived from:** `Restaurant Ordering Platform MVP Workflows.md` (updated 27 Dec 2026)  
+**Purpose:** Guide AI-assisted development in Google AI Studio from initial setup through demo completion, without creating unnecessary migration work for production.
+
+> If anything in a prompt conflicts with this file, **this file wins**. If a requirement is missing from both this file and the workflows document, **ask the human before implementing.**
+
+---
+
+## 0. How to use this file with AI Studio
+
+- Every prompt must reference the relevant section(s) here and in the workflows document.
+- Build strictly in milestone order (Section 4). Do not start a milestone until the previous one meets its completion criteria.
+- Treat “Out of scope” (2.2) and “Never do” (1.x) as hard walls, not suggestions.
+- When a design choice is not covered, pick the simplest option that satisfies Section 2 and ask for confirmation only if it affects data shape or security.
+
+---
+
+## 1. Non-negotiable rules
+
+### 1.1 Zero cost during demo
+- **Never** require Cloud Functions, Cloud Storage, or any paid Firebase/third-party service during the demo.
+- **Never** instruct the user to enable billing or upgrade to Blaze.
+- **Never** introduce a feature whose only viable implementation needs a paid tier.
+
+### 1.2 Architecture (locked)
+- **One consolidated web app**, role-based routes: `/customer/:slug`, `/restaurant`, `/admin`.
+- **Firestore** is the only database.
+- **Firebase Authentication** is the only identity provider:
+  - Customers: Google sign-in.
+  - Owner, Staff, Admin: email + password.
+- **No custom backend server. No Cloud Functions.** Clients read/write Firestore under Security Rules.
+- **30-second polling** is the synchronization mechanism. Firestore realtime listeners are optional later and must not be required for the demo.
+- **Firebase Hosting** serves the SPA and static menu images.
+
+### 1.3 Data integrity
+- **Never trust client-calculated totals** as the source of truth. Client computes; Security Rules validate as far as possible.
+- Every order status change records `updatedBy`, `updatedAt`, and a reason where required.
+- **Payment status is tracked separately** from order status.
+- **Placed orders never change** when the menu changes (items are embedded/snapshotted at order time).
+- All timestamps stored in **UTC**; displayed in **IST (Asia/Kolkata)**.
+
+### 1.4 Security
+- Every Firestore read/write must be checked by Security Rules.
+- **Tenant isolation is mandatory**: a user belonging to Restaurant A must never read or write Restaurant B data.
+- Role enforcement via **custom claims**: `role ∈ {customer, staff, owner, admin}` and `restaurantId` for staff/owner.
+- Deactivated users are refused at rule level.
+- Never embed service-account keys or Admin SDK credentials in the client. Any one-time admin script runs **locally**.
+
+### 1.5 Order state machine
+- Only transitions defined in Section 4 of the workflows document are allowed.
+- `completed`, `rejected`, `cancelled`, `expired` are **final**.
+- On Spark, **Expired is computed on read** when `now > expiresAt`. Security Rules **reject acceptance after `expiresAt`**. A persisted Expired transition is deferred to Blaze.
+- `Accept`/`Reject` after expiry must be refused.
+
+### 1.6 Query discipline
+- All list queries must be **paginated**. Never fetch an unbounded collection.
+- Apply limits to order history, menu lists, admin lists, and polling queries.
+- Avoid queries that scan entire collections on every page load or every poll cycle.
+
+### 1.7 Scope walls
+- No payment gateway. COD / pay-at-pickup only.
+- No email or SMS notifications.
+- No push notifications (FCM) in the demo.
+- No direct browser-to-storage uploads. Menu images are static Hosting assets or manually entered URLs.
+- No in-app user creation from admin; use Firebase Console or a local script.
+
+---
+
+## 2. Technical & architectural constraints
+
+### 2.1 Stack
+
+| Layer | Choice | Note |
+|---|---|---|
+| Plan | Firebase Spark | No billing, no card |
+| Database | Cloud Firestore | NoSQL; embed order items |
+| Auth | Firebase Authentication | Google + email/password |
+| Hosting | Firebase Hosting | SPA + static images |
+| Sync | 30s polling | Reconnect refetch required |
+| Expiry | Lazy on read | `now > expiresAt` |
+| Realtime | Optional later | Never required for demo |
+
+### 2.2 Explicitly out of scope for the demo
+
+Cloud Functions · Cloud Storage · FCM · Firestore realtime listeners (required) · scheduled jobs · managed exports/backups · payment gateway · email/SMS · in-app admin user creation · multi-image uploads.
+
+### 2.3 Data model (target shape)
+
+**Collections**
+
+- `restaurants/{restaurantId}`
+  - `name`, `slug`, `phone`, `fssaiNumber`, `branding`, `location {lat, lng}`, `deliveryRadiusKm`, `deliveryFee`, `openingHours`, `isOpen`, `status ∈ {setup, active, deactivated}`, `deviceLastSeenAt`
+  - Subcollections: `categories`, `menuItems`, `orders`, `customers`
+- `restaurants/{restaurantId}/categories/{categoryId}`
+  - `name`, `order`, `hidden`
+- `restaurants/{restaurantId}/menuItems/{itemId}`
+  - `name`, `categoryId`, `description`, `ingredients`, `price`, `imageUrl`, `sizes`, `addons`, `calories`, `visible`, `soldOut`
+- `restaurants/{restaurantId}/orders/{orderId}`
+  - `requestId`, `customerId`, `customerName`, `customerPhone`, `type ∈ {delivery, takeaway}`, `address`, `items[]` (embedded), `subtotal`, `deliveryFee`, `total`, `status`, `paymentStatus`, `expiresAt`, `extendedOnce`, `statusHistory[]`, `createdAt`, `updatedAt`, `updatedBy`
+- `restaurants/{restaurantId}/customers/{uid}`
+  - per-tenant profile, saved addresses, pointer to history
+- `users/{uid}` (global profile)
+  - `name`, `phone`, `email`
+
+**Order item (embedded, denormalized):** `itemId`, `name`, `sizeLabel`, `addons[]`, `unitPrice`, `quantity`, `note`, `lineTotal`.
+
+**Enums**
+- Order status: `pending | accepted | ready | out_for_delivery | completed | rejected | cancelled | expired`
+- Payment status: `due | collected | not_collected`
+
+> Embed `items[]` inside the order. Never rely on live menu reads to render a placed order.
+
+### 2.4 Security Rules — must enforce
+
+- Public read of restaurant branding/menu by slug; **all writes require auth**.
+- Tenant isolation: `request.auth.token.restaurantId == resource.data.restaurantId` for staff/owner operations.
+- Role checks per Section 2.8 of the workflows document (Owner vs Staff).
+- Status transitions valid per the lifecycle table; final states immutable.
+- Accept/reject refused when `now > expiresAt`.
+- Order creation validates: sum of `lineTotal == subtotal`; `subtotal + deliveryFee == total`; required fields present; `type` matches restaurant capability; `requestId` present.
+- Staff cannot edit menu prices or delivery settings (owner only).
+- Deactivated users refused.
+
+---
+
+## 3. Development guidelines
+
+### 3.1 Prompting discipline
+- Each prompt names the milestone and references the relevant sections of this file + workflows doc.
+- Prefer small, verifiable prompts (one milestone slice at a time).
+- Ask for a manual test plan alongside every build step.
+
+### 3.2 Testing
+- Every milestone lists **manual test steps** in its completion criteria.
+- Security Rules must include **isolation tests** (cross-tenant read/write blocked) before sign-off.
+- Test Google sign-in on a **real phone** and inside **Instagram’s in-app browser**.
+- Verify a full end-to-end order after each milestone that touches the order flow.
+
+### 3.3 Code organization
+- One module for Firestore reads/writes, one for Security Rules, one for Auth.
+- Shared enums for statuses and roles — no duplicated status strings.
+- No dead code, no commented-out Cloud Function stubs left in the demo branch.
+
+### 3.4 Anti-patterns (do not do)
+- Adding Cloud Functions “just for this one thing.”
+- Using `onSnapshot` everywhere when polling was chosen.
+- Storing client-supplied totals without rule validation.
+- Unbounded queries or missing pagination.
+- Deeply nested subcollections that will be painful to migrate.
+- Hard-coding a single restaurant ID in the client.
+
+### 3.5 Regression discipline (mandatory)
+
+- Every prompt that creates or changes functionality must include:
+  - new test cases for the created/changed functionality
+  - a full run of all existing test cases (regression), not only the new ones
+- Maintain a persistent `tests/test-cases.md` with IDs (e.g. `TC-M0-01`), feature, steps, and expected result.
+- A milestone cannot be marked complete if any existing test case fails.
+- Test results must be reported as a table: ID, description, pass/fail, notes.
+- If a previously passing case breaks, treat it as a blocker and fix before continuing.
+
+---
+
+## 4. Milestones & completion criteria
+
+### M0 — Firebase project + AI Studio scaffold
+- [ ] Firebase provisioned via AI Studio (Spark, no billing).
+- [ ] Firestore created; Auth providers enabled (Google, email/password).
+- [ ] Hosting configured; SPA boots at Hosting URL.
+- [ ] Routes scaffolded: `/`, `/customer/:slug`, `/restaurant`, `/admin`.
+- [ ] A test write from the client reaches Firestore.
+- **Done when:** app loads at Hosting URL, Google sign-in succeeds, and a test document is written and read back.
+
+### M1 — Data model + Security Rules foundation
+- [ ] Collections match Section 2.3.
+- [ ] Deny-by-default Security Rules deployed; allow rules for public menu read.
+- [ ] Local seed script creates one restaurant, categories, menu items.
+- [ ] Isolation tests: cross-tenant read and write blocked.
+- **Done when:** seed data renders on `/customer/:slug`, and a second tenant cannot read the first tenant’s orders.
+
+### M2 — Roles, custom claims, guard routing
+- [ ] Local admin script sets claims for one owner, one staff, one admin, one customer.
+- [ ] Client reads claims and routes each role to its interface.
+- [ ] Deactivated user refused at rules level.
+- **Done when:** each role lands on the correct route and a deactivated user sees refusal.
+
+### M3 — Customer browsing + cart
+- [ ] Menu loads by slug without login; shows open/closed state and branding.
+- [ ] Sold-out items visible but not addable; hidden items absent.
+- [ ] Cart stored on device, separate per restaurant.
+- [ ] Cart and checkout re-check price/availability against Firestore.
+- **Done when:** browse → add → edit → remove works; sold-out and price-change acknowledgements are enforced.
+
+### M4 — Checkout, auth, order creation
+- [ ] Google sign-in gate at checkout; cart preserved across sign-in.
+- [ ] First-time phone entry; delivery/takeaway limited to restaurant capability.
+- [ ] Address picker + client-side Haversine radius check.
+- [ ] Order created as `pending`; Security Rules validate totals, type, and `requestId`.
+- [ ] Double tap / retry with same `requestId` creates exactly one order.
+- **Done when:** a valid order is created, an out-of-radius delivery is blocked, and a duplicate submit does not create two orders.
+
+### M5 — Confirmation + tracking (polling)
+- [ ] Confirmation shows “Waiting for the restaurant to accept.”
+- [ ] Status page polls every 30s; refetch on reconnect.
+- [ ] Cancel available only while pending.
+- [ ] Rejected/expired/cancelled shows reason and call button.
+- **Done when:** a restaurant status change is reflected on the customer page within one poll cycle; cancel and call button behave correctly.
+
+### M6 — Restaurant dashboard + accept/reject
+- [ ] Pending orders at top with countdown.
+- [ ] New order alert with sound after user interaction.
+- [ ] Accept / Reject (reason) actions.
+- [ ] Concurrent actions: first write wins; loser sees current state.
+- [ ] Accept refused after `expiresAt`.
+- **Done when:** two dashboard sessions simulate concurrent actions correctly, and an expired order cannot be accepted.
+
+### M7 — Fulfilment + payment
+- [ ] Delivery: `accepted → out_for_delivery → completed`.
+- [ ] Takeaway: `accepted → ready → completed`.
+- [ ] Cash `collected` / `not_collected` recorded at completion.
+- [ ] Cancel after acceptance requires a reason.
+- **Done when:** both order types complete end-to-end, payment status updates, and a post-acceptance cancel is recorded with reason.
+
+### M8 — Menu management
+- [ ] Category CRUD (create, rename, reorder, hide).
+- [ ] Item CRUD with static image URL.
+- [ ] One-tap sold-out toggle.
+- [ ] Delete removes from menu but keeps order history intact.
+- [ ] Staff blocked from price edits by rules.
+- **Done when:** owner edits menu, staff is blocked, and placed orders retain the original item data.
+
+### M9 — Availability + auto-pause
+- [ ] Online switch (owner/staff).
+- [ ] Opening-hours enforcement (IST, supports past-midnight).
+- [ ] `deviceLastSeenAt` tracking; auto-pause at ~3 minutes.
+- [ ] Dashboard explains the pause reason.
+- [ ] Pause blocks new orders only; accepted orders continue; pending orders stay actionable.
+- **Done when:** simulated offline device triggers pause; new orders blocked; pending orders unaffected.
+
+### M10 — Admin onboarding + support
+- [ ] Admin creates restaurant record (status `setup`), branding, settings, menu.
+- [ ] Admin activates/deactivates restaurants.
+- [ ] Admin cannot read customer data without an explicit logged action (demo-level note in UI).
+- **Done when:** a full onboarding from `setup` to `active` runs, and deactivation blocks new orders.
+
+### M11 — Edge cases + failure handling
+- [ ] Double tap, network retry, session expiry, sold-out mid-checkout, price change confirmation, ordering turned off mid-checkout.
+- [ ] Offline restaurant shows warning; actions not queued.
+- **Done when:** every row in Section 6 of the workflows document has been exercised at least once.
+
+### M12 — Demo verification (zero-cost sign-off)
+- [ ] Firebase usage dashboard checked; Spark quotas healthy.
+- [ ] No billing account attached; no paid features in code.
+- [ ] README with setup and seed steps.
+- [ ] Manual test script covering all workflows.
+- **Done when:** an end-to-end demo runs cleanly on Spark with zero billing enabled.
+
+---
+
+## 5. Post-demo (Blaze migration checklist — not part of demo completion)
+
+- [ ] Enable Blaze.
+- [ ] Add Cloud Function for persisted expiry + full total/radius validation.
+- [ ] Add Cloud Storage for direct image uploads.
+- [ ] Add scheduled Firestore export + tested restore procedure.
+- [ ] Move admin user creation in-app.
+- [ ] Add Firestore realtime listeners where polling is now the bottleneck.
+- [ ] Add FCM push notifications.
+- [ ] Configure production email (SMTP) for password resets if needed.
+
+---
+
+## 6. If stuck or ambiguous
+
+1. Re-read Sections 1 and 2 — most conflicts are resolved there.
+2. Choose the simplest option that keeps tenant isolation, valid transitions, and Spark-only constraints intact.
+3. If the choice changes **data shape**, **Security Rules**, or **cost tier**, stop and ask the human.
+4. Never silently add a paid dependency to work around a limitation.
+
+---
+
+**This file is the contract.** Every prompt, test, and review must reference it.

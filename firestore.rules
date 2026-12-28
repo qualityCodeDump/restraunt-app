@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// =============================================================================
+// TEMPORARY M0 VERIFICATION RULES ONLY
+// WARNING: The `healthcheck` collection rule below is TEMPORARY for Milestone M0
+// connectivity verification (public get, authenticated verified create).
+// It MUST be removed or tightened in Milestone M1 when production domain
+// collections and tenant-isolated rules are introduced (see rules.md Sec 2.4).
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Strict schema blueprint for temporary M0 healthcheck records (no PII)
+    function isValidHealthcheck(data) {
+      return data.keys().hasAll(['status', 'message', 'uid', 'source', 'createdAt'])
+        && data.keys().hasOnly(['status', 'message', 'uid', 'source', 'createdAt'])
+        && data.status is string && data.status == 'ok'
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 160
+        && data.uid is string && data.uid == request.auth.uid && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.source is string && data.source == 'm0-landing'
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // TEMPORARY (M0 only — remove or tighten in M1)
+    match /healthcheck/{docId} {
+      // Public single-document read for verification; collection listing blocked
+      allow get: if isValidId(docId);
+      allow list: if false;
+
+      // Authenticated verified users may create one non-PII verification document
+      allow create: if isSignedIn()
+        && isVerifiedUser()
+        && isValidId(docId)
+        && isValidHealthcheck(incoming());
+
+      // Verification records are immutable from the client
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
