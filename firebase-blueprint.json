@@ -1,48 +1,136 @@
 {
   "entities": {
-    "Healthcheck": {
-      "title": "Healthcheck",
-      "description": "TEMPORARY M0 verification document only. Contains no PII. Remove or tighten in Milestone M1.",
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "Tenant root document representing a single restaurant on the platform (docs/rules.md §2.3).",
       "type": "object",
       "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9-]+$" },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "fssaiNumber": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "branding": { "type": "object" },
+        "location": { "type": "object" },
+        "deliveryRadiusKm": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "supportsDelivery": { "type": "boolean" },
+        "supportsTakeaway": { "type": "boolean" },
+        "openingHours": { "type": "object" },
+        "isOpen": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["setup", "active", "deactivated"] },
+        "deviceLastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "phone", "fssaiNumber", "branding", "location", "deliveryRadiusKm", "deliveryFee", "openingHours", "isOpen", "status", "deviceLastSeenAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Menu category inside a restaurant tenant.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "order": { "type": "number" },
+        "hidden": { "type": "boolean" }
+      },
+      "required": ["name", "order", "hidden"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Individual dish inside a restaurant tenant.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "description": { "type": "string", "maxLength": 500 },
+        "ingredients": { "type": "string", "maxLength": 400 },
+        "price": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "sizes": { "type": "array" },
+        "addons": { "type": "array" },
+        "calories": { "type": "number" },
+        "visible": { "type": "boolean" },
+        "soldOut": { "type": "boolean" }
+      },
+      "required": ["name", "categoryId", "price", "visible", "soldOut"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Placed order with embedded denormalized items[] snapshot (docs/rules.md §2.3).",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "type": { "type": "string", "enum": ["delivery", "takeaway"] },
+        "address": { "type": "object" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
         "status": {
           "type": "string",
-          "enum": ["ok"],
-          "description": "Fixed verification status marker."
+          "enum": ["pending", "accepted", "ready", "out_for_delivery", "completed", "rejected", "cancelled", "expired"]
         },
-        "message": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160,
-          "description": "Short human-readable verification message."
-        },
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID of the authenticated user who created the record."
-        },
-        "source": {
-          "type": "string",
-          "enum": ["m0-landing"],
-          "description": "Origin screen identifier."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp (UTC) enforced by Security Rules (request.time)."
-        }
+        "paymentStatus": { "type": "string", "enum": ["due", "collected", "not_collected"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "extendedOnce": { "type": "boolean" },
+        "statusHistory": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
       },
-      "required": ["status", "message", "uid", "source", "createdAt"]
+      "required": ["requestId", "customerId", "customerName", "customerPhone", "type", "items", "subtotal", "deliveryFee", "total", "status", "paymentStatus", "expiresAt", "extendedOnce", "statusHistory", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "TenantCustomer": {
+      "title": "TenantCustomer",
+      "description": "Per-tenant customer profile and saved addresses (isolated per restaurant).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "savedAddresses": { "type": "array" },
+        "lastOrderId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Global user profile; `active: false` enforces immediate revocation in firestore.rules.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["active"]
     }
   },
   "firestore": {
-    "/healthcheck/{docId}": {
-      "schema": {
-        "$ref": "#/entities/Healthcheck"
-      },
-      "description": "TEMPORARY M0 connectivity verification collection. Public get allowed; authenticated verified create only. Remove or tighten in M1."
+    "/restaurants/{restaurantId}": {
+      "schema": { "$ref": "#/entities/Restaurant" },
+      "description": "Tenant root document. Public read when status in ['active','deactivated']; writes denied in M1."
+    },
+    "/restaurants/{restaurantId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Public read when parent restaurant active and hidden == false; writes denied in M1."
+    },
+    "/restaurants/{restaurantId}/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Public read when parent restaurant active and visible == true; writes denied in M1."
+    },
+    "/restaurants/{restaurantId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Tenant-isolated orders with embedded items[]. All reads/writes denied in M1."
+    },
+    "/restaurants/{restaurantId}/customers/{uid}": {
+      "schema": { "$ref": "#/entities/TenantCustomer" },
+      "description": "Per-tenant customer PII and saved addresses. All reads/writes denied in M1."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Global user profile and `active` flag for revocation. All reads/writes denied in M1."
     }
   }
 }

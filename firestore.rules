@@ -1,64 +1,166 @@
 rules_version = '2';
 
 // =============================================================================
-// TEMPORARY M0 VERIFICATION RULES ONLY
-// WARNING: The `healthcheck` collection rule below is TEMPORARY for Milestone M0
-// connectivity verification (public get, authenticated verified create).
-// It MUST be removed or tightened in Milestone M1 when production domain
-// collections and tenant-isolated rules are introduced (see rules.md Sec 2.4).
+// Milestone M1 Security Rules — Data Model & Public Read Foundation
+// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §1.1, §2.8
+//
+// Changes from M0:
+// - Temporary `healthcheck/{docId}` rule REMOVED (now denied by default-deny).
+// - Line 8 stale reference updated from `rules.md` to `docs/rules.md`.
+// - Public read allowed ONLY for active/deactivated restaurant records and
+//   active restaurants' visible categories/menuItems.
+// - All writes and all reads of orders, customers, and users remain DENIED
+//   in M1 (opened progressively in M2/M4/M6/M8/M10).
+// - Helper functions prepare custom-claim RBAC + immediate users/{uid}.active
+//   deactivation check for M2.
 // =============================================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Default-deny global safety net
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Shared hardened helpers
+    // -------------------------------------------------------------------------
+    // Shared Helpers
+    // -------------------------------------------------------------------------
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function incoming() {
-      return request.resource.data;
+    function existing() {
+      return resource.data;
     }
 
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    function hasRole(role) {
+      return isSignedIn() && request.auth.token.role == role;
     }
 
-    // Strict schema blueprint for temporary M0 healthcheck records (no PII)
-    function isValidHealthcheck(data) {
-      return data.keys().hasAll(['status', 'message', 'uid', 'source', 'createdAt'])
-        && data.keys().hasOnly(['status', 'message', 'uid', 'source', 'createdAt'])
-        && data.status is string && data.status == 'ok'
-        && data.message is string && data.message.size() >= 1 && data.message.size() <= 160
-        && data.uid is string && data.uid == request.auth.uid && data.uid.size() >= 1 && data.uid.size() <= 128
-        && data.source is string && data.source == 'm0-landing'
-        && data.createdAt is timestamp && data.createdAt == request.time;
+    // Active user gate: checks both JWT custom claim `deactivated` and
+    // immediate Firestore revocation field `users/{uid}.active == false`.
+    function isActiveUser() {
+      return isSignedIn()
+        && (!('deactivated' in request.auth.token) || request.auth.token.deactivated != true)
+        && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active != false
+        );
     }
 
-    // TEMPORARY (M0 only — remove or tighten in M1)
-    match /healthcheck/{docId} {
-      // Public single-document read for verification; collection listing blocked
-      allow get: if isValidId(docId);
-      allow list: if false;
+    function isAdmin() {
+      return isActiveUser() && hasRole('admin');
+    }
 
-      // Authenticated verified users may create one non-PII verification document
-      allow create: if isSignedIn()
-        && isVerifiedUser()
-        && isValidId(docId)
-        && isValidHealthcheck(incoming());
+    function isOwnerOf(restaurantId) {
+      return isActiveUser()
+        && hasRole('owner')
+        && request.auth.token.restaurantId == restaurantId;
+    }
 
-      // Verification records are immutable from the client
-      allow update: if false;
-      allow delete: if false;
+    function isStaffOf(restaurantId) {
+      return isActiveUser()
+        && hasRole('staff')
+        && request.auth.token.restaurantId == restaurantId;
+    }
+
+    function isRestaurantActive(restaurantId) {
+      return exists(/databases/$(database)/documents/restaurants/$(restaurantId))
+        && get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.status == 'active';
+    }
+
+    function isPublicRestaurantStatus(status) {
+      return status in ['active', 'deactivated'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Restaurants (tenant root)
+    // -------------------------------------------------------------------------
+    match /restaurants/{restaurantId} {
+      // Public read allowed for active and deactivated restaurants (so deactivated
+      // links render a neutral "not taking orders" screen). Draft `setup` records
+      // remain hidden from the public.
+      allow get: if isValidId(restaurantId) && (
+        isPublicRestaurantStatus(existing().status)
+        || isOwnerOf(restaurantId)
+        || isStaffOf(restaurantId)
+        || isAdmin()
+      );
+
+      // List queries must filter `status in ['active', 'deactivated']`
+      // (requires composite index: slug ASC, status ASC for slug lookup).
+      allow list: if isPublicRestaurantStatus(existing().status) || isAdmin();
+
+      // Writes locked in M1 (enabled in M8/M9/M10).
+      allow create, update, delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Categories subcollection (public read of non-hidden categories only)
+      // -----------------------------------------------------------------------
+      match /categories/{categoryId} {
+        allow get: if isValidId(restaurantId) && isValidId(categoryId) && (
+          (isRestaurantActive(restaurantId) && existing().hidden == false)
+          || isOwnerOf(restaurantId)
+          || isStaffOf(restaurantId)
+          || isAdmin()
+        );
+
+        allow list: if (isRestaurantActive(restaurantId) && existing().hidden == false)
+          || isOwnerOf(restaurantId)
+          || isStaffOf(restaurantId)
+          || isAdmin();
+
+        allow create, update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Menu items subcollection (public read of visible items only)
+      // -----------------------------------------------------------------------
+      match /menuItems/{itemId} {
+        allow get: if isValidId(restaurantId) && isValidId(itemId) && (
+          (isRestaurantActive(restaurantId) && existing().visible == true)
+          || isOwnerOf(restaurantId)
+          || isStaffOf(restaurantId)
+          || isAdmin()
+        );
+
+        allow list: if (isRestaurantActive(restaurantId) && existing().visible == true)
+          || isOwnerOf(restaurantId)
+          || isStaffOf(restaurantId)
+          || isAdmin();
+
+        allow create, update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Orders subcollection (STRICTLY DENIED in M1 — opened in M4/M5/M6/M7)
+      // -----------------------------------------------------------------------
+      match /orders/{orderId} {
+        allow read, write: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Per-tenant customers subcollection (STRICTLY DENIED in M1 — M4)
+      // -----------------------------------------------------------------------
+      match /customers/{uid} {
+        allow read, write: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Global user profiles (STRICTLY DENIED in M1 — opened in M2/M4)
+    // Stores `active: boolean` checked by isActiveUser() for instant revocation.
+    // -------------------------------------------------------------------------
+    match /users/{uid} {
+      allow read, write: if false;
     }
   }
 }

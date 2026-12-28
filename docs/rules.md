@@ -1,7 +1,7 @@
 # Project Rules: Restaurant Ordering Platform (MVP Demo)
 
 **Status:** Active — single source of truth  
-**Derived from:** `docs/workflows.md` (`Restaurant Ordering Platform MVP Workflows.md`, updated 27 Dec 2026 — not yet committed to repo)  
+**Derived from:** `docs/workflows.md` (`Restaurant Ordering Platform MVP Workflows.md`, updated 27 Dec 2026)  
 **Purpose:** Guide AI-assisted development in Google AI Studio from initial setup through demo completion, without creating unnecessary migration work for production.
 
 > If anything in a prompt conflicts with this file, **this file wins**. If a requirement is missing from both this file and the workflows document, **ask the human before implementing.**

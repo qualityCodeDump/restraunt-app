@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "hosting": {

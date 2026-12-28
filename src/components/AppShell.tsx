@@ -13,7 +13,6 @@ interface AppShellProps {
 
 const NAV_ITEMS = [
   { label: 'Overview', to: '/' },
-  { label: 'Customer', to: '/customer/example-slug' },
   { label: 'Restaurant', to: '/restaurant' },
   { label: 'Admin', to: '/admin' },
 ];
@@ -29,8 +28,7 @@ export function AppShell({
   const location = useLocation();
 
   const isNavActive = (to: string) => {
-    if (to === '/') return location.pathname === '/';
-    if (to.startsWith('/customer')) return location.pathname.startsWith('/customer');
+    if (to === '/') return location.pathname === '/' || location.pathname.startsWith('/customer');
     return location.pathname === to;
   };
 
@@ -99,7 +97,7 @@ export function AppShell({
 
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-5xl flex-col gap-2 px-6 py-6 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-          <p>Restaurant Ordering Platform · Milestone M0 Scaffold · Firebase Spark</p>
+          <p>Restaurant Ordering Platform · Milestone M1 · Firebase Spark</p>
           <p className="font-mono tabular-nums">
             Sync model: 30s polling (no realtime listeners)
           </p>

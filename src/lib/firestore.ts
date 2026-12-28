@@ -1,116 +1,162 @@
 import {
-  doc,
-  getDocFromServer,
-  serverTimestamp,
-  setDoc,
+  collection,
+  getDocs,
+  limit,
+  query,
+  where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
   type Timestamp,
 } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import { db } from './firebase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
+import {
+  COLLECTION_PATHS,
+  RestaurantStatus,
+  type CategoryDoc,
+  type MenuItemAddon,
+  type MenuItemDoc,
+  type MenuItemSize,
+  type OpeningHoursMap,
+  type PublicMenuPayload,
+  type RestaurantBranding,
+  type RestaurantDoc,
+  type RestaurantLocation,
+} from './models';
 
-const HEALTHCHECK_COLLECTION = 'healthcheck';
+// Bounded query limits per docs/rules.md §1.6 (no unbounded collection scans)
+export const QUERY_LIMITS = {
+  RESTAURANT_BY_SLUG: 1,
+  CATEGORIES_PUBLIC: 50,
+  MENU_ITEMS_PUBLIC: 100,
+} as const;
 
-export interface HealthcheckRecord {
-  docId: string;
-  status: string;
-  message: string;
-  uid: string;
-  source: string;
-  createdAtUtc: string;
-  createdAtIst: string;
+function mapRestaurantDoc(snap: QueryDocumentSnapshot<DocumentData>): RestaurantDoc {
+  const data = snap.data();
+  const statusRaw = String(data.status ?? RestaurantStatus.SETUP);
+  const status = Object.values(RestaurantStatus).includes(statusRaw as RestaurantStatus)
+    ? (statusRaw as RestaurantStatus)
+    : RestaurantStatus.SETUP;
+
+  return {
+    id: snap.id,
+    name: String(data.name ?? ''),
+    slug: String(data.slug ?? ''),
+    phone: String(data.phone ?? ''),
+    fssaiNumber: String(data.fssaiNumber ?? ''),
+    branding: (data.branding ?? {}) as RestaurantBranding,
+    location: (data.location ?? { lat: 0, lng: 0 }) as RestaurantLocation,
+    deliveryRadiusKm: Number(data.deliveryRadiusKm ?? 0),
+    deliveryFee: Number(data.deliveryFee ?? 0),
+    supportsDelivery: Boolean(data.supportsDelivery ?? true),
+    supportsTakeaway: Boolean(data.supportsTakeaway ?? true),
+    openingHours: (data.openingHours ?? {}) as OpeningHoursMap,
+    isOpen: Boolean(data.isOpen ?? false),
+    status,
+    deviceLastSeenAt: (data.deviceLastSeenAt ?? null) as Timestamp | null,
+  };
 }
 
-const istFormatter = new Intl.DateTimeFormat('en-IN', {
-  timeZone: 'Asia/Kolkata',
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-});
-
-function formatTimestamps(value: Timestamp | null | undefined): { utc: string; ist: string } {
-  if (!value || typeof value.toDate !== 'function') {
-    return { utc: 'Unavailable', ist: 'Unavailable' };
-  }
-  const date = value.toDate();
+function mapCategoryDoc(snap: QueryDocumentSnapshot<DocumentData>): CategoryDoc {
+  const data = snap.data();
   return {
-    utc: date.toISOString(),
-    ist: `${istFormatter.format(date)} IST`,
+    id: snap.id,
+    name: String(data.name ?? ''),
+    order: Number(data.order ?? 0),
+    hidden: Boolean(data.hidden ?? false),
+  };
+}
+
+function mapMenuItemDoc(snap: QueryDocumentSnapshot<DocumentData>): MenuItemDoc {
+  const data = snap.data();
+  return {
+    id: snap.id,
+    name: String(data.name ?? ''),
+    categoryId: String(data.categoryId ?? ''),
+    description: String(data.description ?? ''),
+    ingredients: String(data.ingredients ?? ''),
+    price: Number(data.price ?? 0),
+    imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
+    sizes: Array.isArray(data.sizes) ? (data.sizes as MenuItemSize[]) : [],
+    addons: Array.isArray(data.addons) ? (data.addons as MenuItemAddon[]) : [],
+    calories: typeof data.calories === 'number' ? data.calories : null,
+    visible: Boolean(data.visible ?? true),
+    soldOut: Boolean(data.soldOut ?? false),
   };
 }
 
 /**
- * Lightweight startup connectivity check against the temporary M0 healthcheck path.
- * Uses getDocFromServer once (no onSnapshot listeners).
+ * Fetches a restaurant by its public URL slug (no authentication required).
+ * Filters `status in ['active', 'deactivated']` to satisfy firestore.rules
+ * (requires composite index: restaurants slug ASC, status ASC).
+ * Returns null if no matching public restaurant exists.
  */
-export async function testConnection(): Promise<{ reachable: boolean; error?: string }> {
+export async function getRestaurantBySlug(slug: string): Promise<RestaurantDoc | null> {
+  const normalizedSlug = slug.trim().toLowerCase();
+  if (!normalizedSlug || !/^[a-z0-9-]+$/.test(normalizedSlug)) {
+    return null;
+  }
+
+  const path = COLLECTION_PATHS.restaurants;
   try {
-    await getDocFromServer(doc(db, HEALTHCHECK_COLLECTION, 'ping'));
-    return { reachable: true };
-  } catch (error) {
-    if (error instanceof Error && error.message.toLowerCase().includes('client is offline')) {
-      return {
-        reachable: false,
-        error: 'Firestore reports the client is offline. Verify your Firebase configuration and network.',
-      };
+    const q = query(
+      collection(db, path),
+      where('slug', '==', normalizedSlug),
+      where('status', 'in', [RestaurantStatus.ACTIVE, RestaurantStatus.DEACTIVATED]),
+      limit(QUERY_LIMITS.RESTAURANT_BY_SLUG)
+    );
+    const snapshot = await getDocs(q);
+    if (snapshot.empty) {
+      return null;
     }
-    return {
-      reachable: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return mapRestaurantDoc(snapshot.docs[0]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
 /**
- * Writes a single non-PII verification document to `healthcheck/{docId}`
- * and reads it back from the server to confirm end-to-end Firestore access.
- *
- * TEMPORARY M0 verification helper — remove or tighten in Milestone M1.
+ * Loads public non-hidden categories and visible menu items for an active restaurant.
+ * Uses bounded one-time reads only (zero realtime listeners).
  */
-export async function writeAndReadHealthcheck(): Promise<HealthcheckRecord> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Authentication required before writing to healthcheck.');
+export async function getPublicMenu(restaurant: RestaurantDoc): Promise<PublicMenuPayload> {
+  if (restaurant.status !== RestaurantStatus.ACTIVE) {
+    return { restaurant, categories: [], items: [] };
   }
 
-  const safeUidPrefix = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'user';
-  const docId = `hc_${safeUidPrefix}_${Date.now()}`;
-  const docPath = `${HEALTHCHECK_COLLECTION}/${docId}`;
-  const docRef = doc(db, HEALTHCHECK_COLLECTION, docId);
+  const categoriesPath = COLLECTION_PATHS.categories(restaurant.id);
+  const itemsPath = COLLECTION_PATHS.menuItems(restaurant.id);
 
-  const payload = {
-    status: 'ok' as const,
-    message: 'M0 Firestore write and server read-back succeeded.',
-    uid: user.uid,
-    source: 'm0-landing' as const,
-    createdAt: serverTimestamp(),
-  };
+  let categories: CategoryDoc[] = [];
+  let items: MenuItemDoc[] = [];
 
   try {
-    await setDoc(docRef, payload);
+    const categoriesQuery = query(
+      collection(db, categoriesPath),
+      where('hidden', '==', false),
+      limit(QUERY_LIMITS.CATEGORIES_PUBLIC)
+    );
+    const categoriesSnap = await getDocs(categoriesQuery);
+    categories = categoriesSnap.docs
+      .map(mapCategoryDoc)
+      .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, docPath);
+    handleFirestoreError(error, OperationType.LIST, categoriesPath);
   }
 
-  let snapshot;
   try {
-    snapshot = await getDocFromServer(docRef);
+    const itemsQuery = query(
+      collection(db, itemsPath),
+      where('visible', '==', true),
+      limit(QUERY_LIMITS.MENU_ITEMS_PUBLIC)
+    );
+    const itemsSnap = await getDocs(itemsQuery);
+    items = itemsSnap.docs
+      .map(mapMenuItemDoc)
+      .sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, docPath);
+    handleFirestoreError(error, OperationType.LIST, itemsPath);
   }
 
-  if (!snapshot.exists()) {
-    throw new Error(`Healthcheck document was written but not returned by server: ${docPath}`);
-  }
-
-  const data = snapshot.data();
-  const formatted = formatTimestamps(data.createdAt as Timestamp | undefined);
-
-  return {
-    docId,
-    status: String(data.status ?? ''),
-    message: String(data.message ?? ''),
-    uid: String(data.uid ?? ''),
-    source: String(data.source ?? ''),
-    createdAtUtc: formatted.utc,
-    createdAtIst: formatted.ist,
-  };
+  return { restaurant, categories, items };
 }

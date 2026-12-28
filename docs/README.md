@@ -1,17 +1,17 @@
-# Restaurant Ordering Platform (MVP Demo) — Milestone M0
+# Restaurant Ordering Platform (MVP Demo)
 
-Consolidated single-page React + Vite web application backed by **Firebase Spark** (Cloud Firestore + Firebase Authentication + Firebase Hosting). Governed by `docs/rules.md`.
+Consolidated single-page React + Vite web application backed by **Firebase Spark** (Cloud Firestore + Firebase Authentication + Firebase Hosting). Governed by `docs/rules.md` and `docs/workflows.md`.
 
-## Current Milestone: M0 — Scaffold & Hosting CI/CD
+## Current Milestone: M1 — Data Model, Security Rules & Public Menu Read
 
 - Provisioned Firebase project: `gen-lang-client-0751534156`
 - Named Firestore database: `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`
-- Routes scaffolded: `/`, `/customer/:slug`, `/restaurant`, `/admin`
+- Routes: `/` (overview + slug lookup), `/customer/:slug` (public menu read), `/restaurant` (placeholder), `/admin` (placeholder)
 - Sync architecture: **30-second polling** (no `onSnapshot` listeners used)
-- Temporary verification rule: `firestore.rules` permits public single-document `get` and authenticated verified `create` on `healthcheck/{docId}` only. **Remove or tighten this rule in Milestone M1.**
-- Milestone specification & full M0 test list: `docs/M0.md`
+- Security rules: Temporary M0 `healthcheck` rule has been **removed**; `firestore.rules` enforces default-deny with public read only for active/deactivated restaurant records and visible menus of active restaurants. All writes and all reads of `orders`, `customers`, and `users` are denied in M1.
+- Milestone specifications & test cases: `docs/M0.md`, `docs/M1.md`
 
-No restaurant/menu data, order logic, Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M0.
+No cart, checkout, order placement, Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M1.
 
 ---
 
@@ -21,13 +21,12 @@ All project Markdown files live under `docs/`:
 
 | File | Purpose |
 |---|---|
-| `docs/README.md` | Setup, CI/CD pipeline guide, manual console checklist, and repo index (this file) |
+| `docs/README.md` | Setup, CI/CD pipeline guide, local seed instructions, and repo index (this file) |
 | `docs/rules.md` | Project contract, constraints, and milestone roadmap |
-| `docs/M0.md` | Milestone M0 niche specifications, CI/CD contract, and full M0 test case list |
+| `docs/workflows.md` | Full MVP workflows, state machine, permissions, and decisions |
+| `docs/M0.md` | Milestone M0 specifications, CI/CD contract, and verified test list |
+| `docs/M1.md` | Milestone M1 data model, security rules, composite index, seed strategy, and test list |
 | `docs/test-cases.md` | Persistent regression test-case registry across all milestones |
-| `docs/workflows.md` | *(Not yet present in repo; add here when `Restaurant Ordering Platform MVP Workflows.md` is committed)* |
-
-When referencing documentation from prompts, PRs, or code comments, always use `docs/<file>.md` paths.
 
 ---
 
@@ -52,56 +51,82 @@ npm run build
 
 ---
 
-## CI/CD — GitHub Actions → Firebase Hosting
+## M1 Local Setup: Composite Index, Seed Data & Isolation Verification
 
-Production Hosting deployments run via **GitHub Actions** with no dependency on any developer's local machine:
+### 1. Composite index (`restaurants`: `slug` ASC, `status` ASC)
+
+Defined in `firestore.indexes.json` and referenced in `firebase.json` under the named database entry. Deploy it once using either option:
+
+**Option A — Firebase CLI (local):**
+```bash
+firebase deploy --only firestore:indexes
+```
+
+**Option B — 1-minute manual Firebase Console fallback:**
+1. Open Firebase Console → **Build → Firestore Database** and select database **`ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`**.
+2. Go to **Indexes → Composite → Add index**.
+3. Collection ID: `restaurants`.
+4. Field 1: `slug` (`Ascending`).
+5. Field 2: `status` (`Ascending`).
+6. Query scope: **Collection** → **Create** (wait ~1–2 minutes until **Enabled**).
+
+*(Do **not** deploy Firestore rules or indexes from the Hosting-only GitHub Actions workflow.)*
+
+### 2. Local idempotent seed script (`scripts/seed-m1.mjs`)
+
+Uses Node 24 built-in `crypto` and `fetch` against the Firestore REST API (no `firebase-admin` dependency).
+
+1. In Google Cloud Console for `gen-lang-client-0751534156`, create a **separate** local service account (do not reuse `github-hosting-deploy`) with role **`roles/datastore.user`** (*Cloud Datastore User*).
+2. Download its JSON key **outside the repository** (never commit it).
+3. Run:
+   ```bash
+   export GOOGLE_APPLICATION_CREDENTIALS="/absolute/path/to/local-datastore-user-key.json"
+   node scripts/seed-m1.mjs
+   ```
+   *(Safe to re-run — uses idempotent `PATCH` upserts.)*
+
+This seeds two tenants into `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`:
+- **Tenant A** (`tenant-a`, slug `demo-restaurant`): active, 2 visible categories + 1 hidden category, 5 menu items (including 1 `soldOut: true` and 1 `visible: false`), 1 sample order, 1 sample customer.
+- **Tenant B** (`tenant-b`, slug `other-restaurant`): active, 1 visible category, 2 items, 1 sample order.
+- **Inactive user fixture** (`users/user-seed-inactive`, `active: false`).
+
+### 3. Verify isolation rules (`scripts/verify-isolation-m1.mjs`)
+
+After seeding and creating the composite index:
+
+```bash
+node scripts/verify-isolation-m1.mjs
+```
+
+Runs 10 unauthenticated REST checks confirming public reads succeed (`200`), while hidden categories/items, `orders`, `customers`, `users`, removed `healthcheck`, and unauthenticated writes are all denied (`403`).
+
+---
+
+## CI/CD — GitHub Actions → Firebase Hosting
 
 ```
 Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hosting
 ```
 
 - **Workflow file:** `.github/workflows/deploy-hosting.yml`
-- **Triggers:** `push` to `main` and manual `workflow_dispatch` (enforced via `if: github.ref == 'refs/heads/main'` so non-`main` refs never deploy).
-- **Concurrency:** group `production` with `cancel-in-progress: false` (concurrent runs queue instead of cancelling or overwriting each other).
-- **Checks before deploy:** `npm ci --legacy-peer-deps` → `npm run lint` (`tsc --noEmit`) → `npx eslint firestore.rules` → `npm run build`. Any failure stops the job before deployment.
-- **Deployment scope:** Uses `FirebaseExtended/action-hosting-deploy@v0` with `channelId: live` and `projectId: gen-lang-client-0751534156`. Deploys **ONLY** Firebase Hosting (`dist/`). It never modifies or deploys Firestore rules, Firestore data, or Firebase Authentication.
-- **Auth:** Uses repository secret `FIREBASE_SERVICE_ACCOUNT` containing the JSON key for dedicated service account `github-hosting-deploy@gen-lang-client-0751534156.iam.gserviceaccount.com` (roles: `Firebase Hosting Admin`, `Service Usage Consumer`, `API Keys Viewer` — no Auth Admin, no Blaze required).
+- **Triggers:** `push` to `main` and manual `workflow_dispatch` (guarded by `if: github.ref == 'refs/heads/main'`).
+- **Concurrency:** group `production` with `cancel-in-progress: false`.
+- **Checks before deploy:** `npm ci --legacy-peer-deps` → `npm run lint` (`tsc --noEmit`) → `npx eslint firestore.rules` → `npm run build`.
+- **Deployment scope:** Deploys **ONLY** Firebase Hosting (`dist/` to `channelId: live`, `projectId: gen-lang-client-0751534156`). Never deploys or modifies Firestore rules, indexes, data, or Auth.
+- **Auth:** Repository secret `FIREBASE_SERVICE_ACCOUNT` (`github-hosting-deploy@gen-lang-client-0751534156.iam.gserviceaccount.com`).
 
 ### Triggering a manual deployment
 
-1. Open the repository on GitHub.
-2. Go to **Actions → Deploy Firebase Hosting**.
-3. Click **Run workflow**.
-4. Confirm branch is **`main`** (runs from other branches are skipped).
-5. Click **Run workflow** and wait for all steps to complete.
+1. Open **Actions → Deploy Firebase Hosting** on GitHub.
+2. Click **Run workflow**, confirm branch is **`main`**, and click **Run workflow**.
 
 ### Rotating the `FIREBASE_SERVICE_ACCOUNT` secret
 
-1. In Google Cloud Console for project `gen-lang-client-0751534156`, open **IAM & Admin → Service Accounts**.
-2. Select `github-hosting-deploy@gen-lang-client-0751534156.iam.gserviceaccount.com` → **Keys**.
-3. Click **Add key → Create new key → JSON** and download the key file. *(Never commit this file to git.)*
-4. On GitHub, open **Settings → Secrets and variables → Actions → Repository secrets**.
-5. Edit `FIREBASE_SERVICE_ACCOUNT`, paste the full contents of the new JSON key, and save.
-6. Trigger a manual workflow run from `main` and confirm deployment succeeds.
-7. Return to GCP **Service Accounts → Keys**, **delete the old key**, and delete the downloaded JSON file from your computer.
-
----
-
-## Manual Firebase Console Checklist (M0 Sign-Off)
-
-1. **Confirm Spark plan (no billing attached)** — Confirmed on **Spark** (Free) with no billing account linked for `gen-lang-client-0751534156`.
-2. **Verify Google Sign-In & enable Email/Password**
-   - Go to **Build → Authentication → Sign-in method**.
-   - Verify **Google** is **Enabled**.
-   - Enable **Email/Password** and click **Save** (required for Owner, Staff, and Admin logins starting in M2).
-3. **Check Authorized domains**
-   - Go to **Build → Authentication → Settings → Authorized domains**.
-   - Confirm `gen-lang-client-0751534156.firebaseapp.com`, `gen-lang-client-0751534156.web.app`, `localhost`, and your AI Studio dev domain are listed.
-4. **Verify end-to-end connection test**
-   - Open `/` on the production Hosting URL (or preview URL).
-   - Click **Test Firebase connection**, complete Google sign-in, and confirm **Write and server read-back succeeded** with UTC and IST (`Asia/Kolkata`) timestamps.
-5. **Confirm Hosting deployment & SPA routing (`TC-M0-10`)**
-   - Follow the verification steps in `docs/test-cases.md` under `TC-M0-10` on `https://gen-lang-client-0751534156.web.app` (including direct page refresh on `/`, `/customer/anything`, `/restaurant`, and `/admin`).
+1. In GCP Console (`gen-lang-client-0751534156`) → **IAM & Admin → Service Accounts** → `github-hosting-deploy@...` → **Keys**.
+2. Create a new JSON key *(never commit it)*.
+3. Update GitHub repository secret **`FIREBASE_SERVICE_ACCOUNT`** with the new JSON contents.
+4. Trigger a manual workflow run on `main` and verify success.
+5. Delete the old key in GCP and remove the local JSON download.
 
 ---
 
@@ -111,13 +136,15 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 |---|---|
 | `.github/workflows/deploy-hosting.yml` | GitHub Actions workflow deploying `dist/` to Firebase Hosting only |
 | `.nvmrc` | Node version pin (`24`) used by local dev and CI |
-| `package.json` / `package-lock.json` | Dependencies, scripts, and locked npm dependency tree for `npm ci` |
+| `package.json` / `package-lock.json` | Dependencies, scripts, and locked npm dependency tree |
 | `firebase-applet-config.json` | Web SDK Firebase configuration (project + named database ID) |
-| `firebase.json` / `.firebaserc` | Firebase Hosting SPA rewrite & CLI project mapping |
-| `firebase-blueprint.json` | Intermediate schema blueprint (temporary M0 `Healthcheck` only) |
-| `firestore.rules` | Temporary M0 security rules (default-deny + `healthcheck` only) |
+| `firebase.json` / `.firebaserc` | Firebase Hosting SPA rewrite, rules & indexes mapping, CLI project ID |
+| `firebase-blueprint.json` | M1 domain schema blueprint matching `docs/rules.md` §2.3 |
+| `firestore.rules` | M1 security rules (default-deny, public menu read, M2 RBAC helpers) |
+| `firestore.indexes.json` | Composite index (`restaurants`: `slug` ASC, `status` ASC) |
 | `eslint.config.mjs` | ESLint flat config for `firestore.rules` security linting |
-| `src/lib/firebase.ts` | Firebase App, Auth, and Firestore initialization |
-| `src/lib/auth.ts` | Google sign-in/out and auth state subscription |
-| `src/lib/firestore.ts` | Startup reachability check and M0 `healthcheck` write/read-back |
-| `src/lib/firestoreErrors.ts` | Structured Firestore error wrapper |
+| `scripts/seed-m1.mjs` | Zero-dependency local idempotent Firestore seed script |
+| `scripts/verify-isolation-m1.mjs` | Unauthenticated REST isolation verification script |
+| `src/lib/models.ts` | Shared enums and TypeScript models |
+| `src/lib/hours.ts` | IST opening hours & 3-minute offline auto-pause evaluator |
+| `src/lib/firestore.ts` | Bounded public read queries by slug (no `onSnapshot`) |
