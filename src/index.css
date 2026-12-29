@@ -4,6 +4,17 @@
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* M3 customer menu dark forest-black design tokens */
+  --color-menu-canvas: #111612;
+  --color-menu-panel: #18201a;
+  --color-menu-card: #202a23;
+  --color-menu-border: #2a362e;
+  --color-menu-lime: #8ce070;
+  --color-menu-lime-hover: #9ae67e;
+  --color-menu-text: #f5f7f5;
+  --color-menu-muted: #b7c2ba;
+  --color-menu-subtle: #87968b;
 }
 
 @layer base {
@@ -17,4 +28,17 @@
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
+
+  button, a, [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

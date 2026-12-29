@@ -222,7 +222,7 @@ export function evaluateRestaurantAvailability(
     canOrder: true,
     state: 'open',
     headline: 'Open now',
-    detail: 'Accepting online orders (checkout arrives in Milestones M3–M4).',
+    detail: 'Accepting online orders (checkout arrives in Milestone M4).',
     todayHoursLabel,
   };
 }

@@ -2,16 +2,16 @@
 
 Consolidated single-page React + Vite web application backed by **Firebase Spark** (Cloud Firestore + Firebase Authentication + Firebase Hosting). Governed by `docs/rules.md` and `docs/workflows.md`.
 
-## Current Milestone: M2 — Roles, Custom Claims & Guard Routing *(Pending Owner Claims & Browser Run)*
+## Current Milestone: M3 — Customer Browsing & Device-Local Cart *(Pending Browser Verification)*
 
 - Provisioned Firebase project: `gen-lang-client-0751534156`
 - Named Firestore database: `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`
-- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public menu read), `/signin` (email/password + Google + claims inspector), `/restaurant` (guarded for active `owner`/`staff` with `restaurantId`), `/admin` (guarded strictly for active `admin`)
+- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public dark menu + device-local cart), `/signin` (email/password + Google + claims inspector), `/restaurant` (guarded for active `owner`/`staff` with `restaurantId`), `/admin` (guarded strictly for active `admin`)
 - Sync architecture: **30-second polling** (no `onSnapshot` listeners used)
-- Security rules: Temporary M0 `healthcheck` rule remains **removed**; `firestore.rules` permits public read of active/deactivated restaurants and visible menus of active restaurants, plus own-doc `get` only on `users/{uid}` (M2). `users/{uid}` `list`, all writes, and all reads of `orders`/`customers` remain denied.
-- Milestone specifications & test cases: `docs/M0.md`, `docs/M1.md` *(verified complete 2026-12-28)*, `docs/M2.md` *(implemented; local claims & browser verification pending)*
+- Security rules: Temporary M0 `healthcheck` rule remains **removed**; `firestore.rules` permits public read of active/deactivated restaurants and visible menus of active restaurants, plus own-doc `get` only on `users/{uid}` (M2). `users/{uid}` `list`, all writes, and all reads of `orders`/`customers` remain denied. Unchanged in M3.
+- Milestone specifications & test cases: `docs/M0.md`, `docs/M1.md` *(verified 2026-12-28)*, `docs/M2.md` *(verified 2026-12-29)*, `docs/M3.md` *(implemented; browser verification pending)*
 
-No cart, checkout, order placement, Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M2.
+No checkout, order placement, Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M3.
 
 ---
 
@@ -27,6 +27,7 @@ All project Markdown files live under `docs/`:
 | `docs/M0.md` | Milestone M0 specifications, CI/CD contract, and verified test list |
 | `docs/M1.md` | Milestone M1 data model, security rules, composite index, seed strategy, and test list |
 | `docs/M2.md` | Milestone M2 custom claims, guard decision matrix, claims script guide, and test list |
+| `docs/M3.md` | Milestone M3 cart contract, revalidation rules, dark UI baseline, deferred backlog, and test list |
 | `docs/test-cases.md` | Persistent regression test-case registry across all milestones |
 
 ---
@@ -115,7 +116,16 @@ Runs 10 unauthenticated REST checks confirming public reads succeed (`200`), whi
    export GOOGLE_APPLICATION_CREDENTIALS="/absolute/path/to/local-auth-admin-key.json"
    node scripts/set-claims-m2.mjs /absolute/path/to/claims-m2.json
    ```
-5. **Browser verification:** Open `/signin`, test each role against `/`, `/customer/demo-restaurant`, `/restaurant`, and `/admin` per `docs/M2.md`, and use **Refresh token** after updating any claims.
+5. **Browser verification:** Open `/signin`, test each role against `/`, `/customer/demo-restaurant`, `/restaurant`, and `/admin` per `docs/M2.md`, and use **Refresh token** after updating any claims. *(Verified complete 2026-12-29.)*
+
+---
+
+## M3 Local Testing Note: Refreshing `deviceLastSeenAt`
+
+- Customer carts are saved in `localStorage` under `op_cart_v1:<restaurantId>` (no login required, isolated per restaurant).
+- Because `scripts/seed-m1.mjs` sets `deviceLastSeenAt` to `now` once, `/customer/demo-restaurant` shows **Open now** immediately after seeding and transitions to **`paused_offline` ("Temporarily unavailable") after ~3 minutes**.
+  - To test the **Open now → Cart verified** path, re-run `node scripts/seed-m1.mjs` (with your local `roles/datastore.user` key) and reload `/customer/demo-restaurant`.
+  - To test the **blocked checkout** path, wait >3 minutes and open the cart drawer (cart remains editable and saved).
 
 ---
 
@@ -166,6 +176,9 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 | `scripts/claims-m2.sample.json` | Sample JSON template for M2 custom claims (uses `tenant-a`) |
 | `src/lib/models.ts` | Shared enums and TypeScript models |
 | `src/lib/hours.ts` | IST opening hours & 3-minute offline auto-pause evaluator |
-| `src/lib/firestore.ts` | Bounded public read queries by slug (no `onSnapshot`) |
+| `src/lib/firestore.ts` | Bounded public read & cart revalidation queries (no `onSnapshot`) |
+| `src/lib/cart.ts` | Versioned device-local cart storage, merge/math helpers, and `revalidateCart` |
 | `src/lib/roles.ts` | Role parsing, safe `?next=` sanitizer, and guard decision helper |
 | `src/hooks/useAuth.ts` | Shared auth context reading ID token claims and own `users/{uid}.active` flag |
+| `src/components/ItemOptionsModal.tsx` | Dark bottom-sheet option selector (required size pills, add-ons, note, stepper) |
+| `src/components/CartDrawer.tsx` | Dark cart drawer with inline live revalidation & price acknowledgement |

@@ -17,6 +17,7 @@ const NAV_ITEMS = [
 export function AppShell({ children }: AppShellProps) {
   const location = useLocation();
   const { user, authReady, authBusy, claims, signOut, refreshToken } = useAuth();
+  const isCustomerMenuRoute = location.pathname.startsWith('/customer/');
 
   const isNavActive = (to: string) => {
     if (to === '/') return location.pathname === '/' || location.pathname.startsWith('/customer');
@@ -24,12 +25,26 @@ export function AppShell({ children }: AppShellProps) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-6">
+    <div
+      className={`flex min-h-screen flex-col transition-colors duration-150 ${
+        isCustomerMenuRoute
+          ? 'bg-menu-canvas text-menu-text'
+          : 'bg-slate-50 text-slate-900'
+      }`}
+    >
+      <header
+        className={`border-b ${
+          isCustomerMenuRoute
+            ? 'border-menu-border bg-menu-panel'
+            : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link
             to="/"
-            className="font-display text-base font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className={`font-display text-base font-semibold tracking-tight whitespace-nowrap shrink-0 ${
+              isCustomerMenuRoute ? 'text-menu-text' : 'text-slate-900'
+            }`}
           >
             OrderPlatform
           </Link>
@@ -45,9 +60,13 @@ export function AppShell({ children }: AppShellProps) {
                   key={item.to}
                   to={item.to}
                   className={`transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'text-teal-700 underline underline-offset-8 decoration-2'
-                      : 'text-slate-600 hover:text-slate-900'
+                    isCustomerMenuRoute
+                      ? active
+                        ? 'text-menu-lime underline underline-offset-8 decoration-2'
+                        : 'text-menu-muted hover:text-menu-text'
+                      : active
+                        ? 'text-teal-700 underline underline-offset-8 decoration-2'
+                        : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   {item.label}
@@ -58,7 +77,11 @@ export function AppShell({ children }: AppShellProps) {
 
           <div className="flex items-center gap-2 shrink-0">
             {!authReady ? (
-              <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+              <span
+                className={`text-xs whitespace-nowrap shrink-0 ${
+                  isCustomerMenuRoute ? 'text-menu-subtle' : 'text-slate-500'
+                }`}
+              >
                 Checking session...
               </span>
             ) : user ? (
@@ -66,7 +89,11 @@ export function AppShell({ children }: AppShellProps) {
                 <Link
                   to="/signin"
                   title={`Account: ${user.email || user.uid} (${getRoleLabel(claims)})`}
-                  className="hidden rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-700 transition-colors hover:bg-slate-100 sm:inline-flex whitespace-nowrap shrink-0"
+                  className={`hidden rounded-full border px-3 py-1.5 font-mono text-xs transition-colors sm:inline-flex whitespace-nowrap shrink-0 ${
+                    isCustomerMenuRoute
+                      ? 'border-menu-border bg-menu-card text-menu-muted hover:text-menu-text'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
                 >
                   {getRoleLabel(claims)}
                 </Link>
@@ -75,7 +102,11 @@ export function AppShell({ children }: AppShellProps) {
                   onClick={() => void refreshToken()}
                   disabled={authBusy}
                   title="Testing affordance (M2): force-refresh Firebase ID token claims"
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer ${
+                    isCustomerMenuRoute
+                      ? 'border-menu-border bg-menu-card text-menu-muted hover:text-menu-text'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
                 >
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
                   <span className="hidden sm:inline">Refresh token</span>
@@ -84,7 +115,11 @@ export function AppShell({ children }: AppShellProps) {
                   type="button"
                   onClick={() => void signOut()}
                   disabled={authBusy}
-                  className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                  className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer ${
+                    isCustomerMenuRoute
+                      ? 'border-menu-border bg-menu-card text-menu-text hover:bg-menu-border'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
                 >
                   {authBusy ? 'Signing out...' : 'Sign out'}
                 </button>
@@ -92,7 +127,11 @@ export function AppShell({ children }: AppShellProps) {
             ) : (
               <Link
                 to="/signin"
-                className="rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0"
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isCustomerMenuRoute
+                    ? 'bg-menu-lime text-menu-canvas hover:bg-menu-lime-hover'
+                    : 'bg-teal-700 text-white hover:bg-teal-800'
+                }`}
               >
                 Sign in
               </Link>
@@ -101,11 +140,27 @@ export function AppShell({ children }: AppShellProps) {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-12">{children}</main>
+      <main
+        className={`mx-auto w-full max-w-5xl flex-1 ${
+          isCustomerMenuRoute ? 'px-4 pt-6 pb-28 sm:px-6 sm:pt-8' : 'px-6 py-12'
+        }`}
+      >
+        {children}
+      </main>
 
-      <footer className="border-t border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-col gap-2 px-6 py-6 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-          <p>Restaurant Ordering Platform · Milestone M2 · Firebase Spark</p>
+      <footer
+        className={`border-t ${
+          isCustomerMenuRoute
+            ? 'border-menu-border bg-menu-panel pb-24 sm:pb-6'
+            : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div
+          className={`mx-auto flex max-w-5xl flex-col gap-2 px-4 py-6 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-6 ${
+            isCustomerMenuRoute ? 'text-menu-subtle' : 'text-slate-500'
+          }`}
+        >
+          <p>Restaurant Ordering Platform · Milestone M3 · Firebase Spark</p>
           <p className="font-mono tabular-nums">
             Sync model: 30s polling (no realtime listeners)
           </p>

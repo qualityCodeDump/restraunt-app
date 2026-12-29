@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -7,9 +7,35 @@ import {
   ChevronUp,
   Clock,
   Phone,
+  Plus,
+  ShoppingBag,
   UtensilsCrossed,
 } from 'lucide-react';
-import { getPublicMenu, getRestaurantBySlug } from '../lib/firestore';
+import { CartDrawer } from '../components/CartDrawer';
+import { ItemOptionsModal } from '../components/ItemOptionsModal';
+import {
+  addOrMergeCartItem,
+  applyRevalidatedPrices,
+  clearCart,
+  computeCartItemCount,
+  computeCartSubtotal,
+  createEmptyCart,
+  loadCart,
+  removeCartItem,
+  revalidateCart,
+  saveCart,
+  updateCartItemOptions,
+  updateCartItemQuantity,
+  type CartContainer,
+  type CartLineItem,
+  type CartRevalidationResult,
+} from '../lib/cart';
+import {
+  getPublicMenu,
+  getRestaurantById,
+  getRestaurantBySlug,
+  getVisibleMenuItems,
+} from '../lib/firestore';
 import {
   DISPLAY_WEEKDAYS,
   evaluateRestaurantAvailability,
@@ -18,6 +44,7 @@ import {
 import {
   RestaurantStatus,
   type CategoryDoc,
+  type MenuItemAddon,
   type MenuItemDoc,
   type RestaurantDoc,
 } from '../lib/models';
@@ -28,20 +55,28 @@ const inrFormatter = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 2,
 });
 
-function formatPrice(amount: number): string {
+function formatInr(amount: number): string {
   return inrFormatter.format(amount);
 }
 
-function MenuItemImage({ imageUrl, name }: { imageUrl?: string; name: string }) {
+function ProductImage({
+  imageUrl,
+  name,
+  className,
+}: {
+  imageUrl?: string;
+  name: string;
+  className: string;
+}) {
   const [failed, setFailed] = useState(false);
 
   if (!imageUrl || failed) {
     return (
       <div
         aria-hidden="true"
-        className="flex h-24 w-24 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-slate-400"
+        className={`flex items-center justify-center bg-menu-panel text-menu-subtle ${className}`}
       >
-        <UtensilsCrossed className="h-6 w-6" />
+        <UtensilsCrossed className="h-7 w-7 opacity-70" />
       </div>
     );
   }
@@ -50,71 +85,122 @@ function MenuItemImage({ imageUrl, name }: { imageUrl?: string; name: string }) 
     <img
       src={imageUrl}
       alt={name}
+      loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="h-24 w-24 shrink-0 rounded-md border border-slate-200 object-cover"
+      className={`object-cover ${className}`}
     />
   );
 }
 
-function MenuItemCard({ item }: { item: MenuItemDoc }) {
+interface MenuCardProps {
+  item: MenuItemDoc;
+  qtyInCart: number;
+  onOpenOptions: (item: MenuItemDoc) => void;
+  onQuickAdd: (item: MenuItemDoc) => void;
+}
+
+function ProductGridCard({ item, qtyInCart, onOpenOptions, onQuickAdd }: MenuCardProps) {
+  const hasRequiredOptions = item.sizes.length > 0 || item.addons.length > 0;
+
   return (
     <article
-      className={`flex gap-4 py-5 ${item.soldOut ? 'opacity-65' : ''}`}
+      className={`group flex flex-col justify-between rounded-2xl border border-menu-border bg-menu-card p-3 transition-transform duration-100 sm:p-3.5 ${
+        item.soldOut ? 'opacity-60' : 'hover:border-menu-subtle'
+      }`}
       aria-label={item.soldOut ? `${item.name} (Sold out)` : item.name}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h3 className="font-display text-base font-semibold text-slate-900">{item.name}</h3>
+      <div>
+        <button
+          type="button"
+          onClick={() => {
+            if (!item.soldOut) onOpenOptions(item);
+          }}
+          disabled={item.soldOut}
+          className="relative block w-full overflow-hidden rounded-2xl border border-menu-border/60 text-left disabled:cursor-not-allowed cursor-pointer active:scale-[0.98] transition-transform duration-100"
+        >
+          <ProductImage
+            imageUrl={item.imageUrl}
+            name={item.name}
+            className="aspect-4/3 w-full"
+          />
           {item.soldOut && (
-            <span className="text-xs font-semibold text-amber-800">Sold out</span>
+            <span className="absolute top-2 left-2 rounded-full bg-menu-canvas/90 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+              Sold out
+            </span>
+          )}
+          {!item.soldOut && qtyInCart > 0 && (
+            <span className="absolute top-2 right-2 flex h-6 min-w-6 items-center justify-center rounded-full bg-menu-lime px-1.5 font-mono text-[11px] font-bold text-menu-canvas tabular-nums">
+              {qtyInCart}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!item.soldOut) onOpenOptions(item);
+          }}
+          disabled={item.soldOut}
+          className="mt-3 block w-full text-left disabled:cursor-not-allowed cursor-pointer"
+        >
+          <h3 className="font-display text-sm font-semibold leading-snug text-menu-text line-clamp-2 sm:text-[15px]">
+            {item.name}
+          </h3>
+          {item.calories != null && item.calories > 0 && (
+            <p className="mt-0.5 text-[11px] text-menu-subtle tabular-nums">
+              {item.calories} kcal
+            </p>
+          )}
+          {item.description && (
+            <p className="mt-1 hidden text-xs leading-relaxed text-menu-subtle line-clamp-2 sm:block">
+              {item.description}
+            </p>
+          )}
+        </button>
+      </div>
+
+      <div className="mt-3 flex items-center justify-between gap-2 pt-1">
+        <div className="min-w-0">
+          <p className="font-mono text-sm font-semibold text-menu-text tabular-nums sm:text-[15px]">
+            {formatInr(item.price)}
+          </p>
+          {item.sizes.length > 0 && !item.soldOut && (
+            <p className="text-[10px] text-menu-subtle">Options available</p>
           )}
         </div>
 
-        <p className="mt-1 font-mono text-sm font-medium text-slate-900 tabular-nums">
-          {formatPrice(item.price)}
-          {item.calories != null && item.calories > 0 && (
-            <span className="ml-2 font-sans text-xs font-normal text-slate-500">
-              · {item.calories} kcal
-            </span>
+        <button
+          type="button"
+          disabled={item.soldOut}
+          onClick={() => {
+            if (item.soldOut) return;
+            if (hasRequiredOptions) {
+              onOpenOptions(item);
+            } else {
+              onQuickAdd(item);
+            }
+          }}
+          aria-label={
+            item.soldOut
+              ? `${item.name} is sold out`
+              : hasRequiredOptions
+                ? `Choose options for ${item.name}`
+                : `Add ${item.name} to cart`
+          }
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-100 active:scale-90 ${
+            item.soldOut
+              ? 'cursor-not-allowed border border-menu-border bg-menu-panel text-menu-subtle'
+              : 'cursor-pointer bg-menu-lime text-menu-canvas hover:bg-menu-lime-hover'
+          }`}
+        >
+          {hasRequiredOptions && !item.soldOut ? (
+            <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
           )}
-        </p>
-
-        {item.description && (
-          <p className="mt-2 text-sm leading-relaxed text-slate-600">{item.description}</p>
-        )}
-
-        {item.ingredients && (
-          <p className="mt-1.5 text-xs text-slate-500">
-            <span className="font-medium text-slate-600">Ingredients:</span> {item.ingredients}
-          </p>
-        )}
-
-        {(item.sizes.length > 0 || item.addons.length > 0) && (
-          <div className="mt-2.5 space-y-1 text-xs text-slate-500">
-            {item.sizes.length > 0 && (
-              <p>
-                <span className="font-medium text-slate-600">Sizes:</span>{' '}
-                {item.sizes.map((s) => `${s.label} (${formatPrice(s.price)})`).join(' · ')}
-              </p>
-            )}
-            {item.addons.length > 0 && (
-              <p>
-                <span className="font-medium text-slate-600">Add-ons:</span>{' '}
-                {item.addons.map((a) => `${a.label} (+${formatPrice(a.price)})`).join(' · ')}
-              </p>
-            )}
-          </div>
-        )}
-
-        <p className="mt-3 text-xs text-slate-500">
-          {item.soldOut
-            ? 'Currently unavailable and cannot be added.'
-            : 'Cart & ordering unlock in Milestones M3–M4.'}
-        </p>
+        </button>
       </div>
-
-      <MenuItemImage imageUrl={item.imageUrl} name={item.name} />
     </article>
   );
 }
@@ -129,6 +215,20 @@ export function CustomerMenuPage() {
   const [items, setItems] = useState<MenuItemDoc[]>([]);
   const [hoursOpen, setHoursOpen] = useState(false);
 
+  const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
+  const [cart, setCart] = useState<CartContainer>(() => createEmptyCart('', slug));
+  const [cartOpen, setCartOpen] = useState(false);
+
+  const [modalItem, setModalItem] = useState<MenuItemDoc | null>(null);
+  const [editingLine, setEditingLine] = useState<CartLineItem | null>(null);
+  const [quickFeedback, setQuickFeedback] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  const [revalidating, setRevalidating] = useState(false);
+  const [revalidationError, setRevalidationError] = useState<string | null>(null);
+  const [revalidation, setRevalidation] = useState<CartRevalidationResult | null>(null);
+  const [checkoutReadyNotice, setCheckoutReadyNotice] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -136,6 +236,13 @@ export function CustomerMenuPage() {
     setRestaurant(null);
     setCategories([]);
     setItems([]);
+    setCart(createEmptyCart('', slug));
+    setCartOpen(false);
+    setRevalidation(null);
+    setRevalidationError(null);
+    setCheckoutReadyNotice(null);
+    setModalItem(null);
+    setEditingLine(null);
 
     async function load() {
       try {
@@ -149,12 +256,15 @@ export function CustomerMenuPage() {
         }
 
         setRestaurant(found);
+        const restored = loadCart(found.id, found.slug);
+        setCart(restored);
 
         if (found.status === RestaurantStatus.ACTIVE) {
           const payload = await getPublicMenu(found);
           if (!active) return;
           setCategories(payload.categories);
           setItems(payload.items);
+          setActiveCategoryId(payload.categories[0]?.id ?? null);
         }
       } catch (err) {
         if (!active) return;
@@ -165,11 +275,225 @@ export function CustomerMenuPage() {
       }
     }
 
-    load();
+    void load();
     return () => {
       active = false;
     };
   }, [slug]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashQuickFeedback = useCallback((message: string) => {
+    setQuickFeedback(message);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setQuickFeedback(null);
+    }, 1600);
+  }, []);
+
+  const commitCart = useCallback(
+    (updater: (prev: CartContainer) => CartContainer) => {
+      setCheckoutReadyNotice(null);
+      setCart((prev) => {
+        const next = updater(prev);
+        if (next.restaurantId) {
+          saveCart(next);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const runLiveRevalidation = useCallback(
+    async (targetCart: CartContainer): Promise<CartRevalidationResult | null> => {
+      if (!targetCart.restaurantId) return null;
+      setRevalidating(true);
+      setRevalidationError(null);
+      try {
+        const [freshRestaurant, freshItems] = await Promise.all([
+          getRestaurantById(targetCart.restaurantId),
+          getVisibleMenuItems(targetCart.restaurantId),
+        ]);
+        if (freshRestaurant) {
+          setRestaurant(freshRestaurant);
+        }
+        setItems(freshItems);
+        const result = revalidateCart(targetCart, freshRestaurant, freshItems);
+        setRevalidation(result);
+        return result;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Revalidation failed.';
+        setRevalidationError(message);
+        return null;
+      } finally {
+        setRevalidating(false);
+      }
+    },
+    []
+  );
+
+  const handleOpenCart = useCallback(() => {
+    setCheckoutReadyNotice(null);
+    setCartOpen(true); // Open immediately (<100ms) with non-blocking verifying banner
+    if (cart.restaurantId) {
+      void runLiveRevalidation(cart);
+    }
+  }, [cart, runLiveRevalidation]);
+
+  const handleQuickAdd = useCallback(
+    (item: MenuItemDoc) => {
+      if (!restaurant || item.soldOut) return;
+      commitCart((prev) => {
+        const baseCart = prev.restaurantId ? prev : createEmptyCart(restaurant.id, restaurant.slug);
+        return addOrMergeCartItem(baseCart, {
+          item,
+          sizeLabel: null,
+          addons: [],
+          quantity: 1,
+          note: '',
+        });
+      });
+      setRevalidation(null);
+      flashQuickFeedback(`Added ${item.name}`);
+    },
+    [commitCart, flashQuickFeedback, restaurant]
+  );
+
+  const handleModalSubmit = useCallback(
+    (payload: {
+      item: MenuItemDoc;
+      sizeLabel: string | null;
+      addons: MenuItemAddon[];
+      quantity: number;
+      note: string;
+      editingLineId?: string;
+    }) => {
+      if (!restaurant) return;
+      commitCart((prev) => {
+        const baseCart = prev.restaurantId ? prev : createEmptyCart(restaurant.id, restaurant.slug);
+        if (payload.editingLineId) {
+          return updateCartItemOptions(baseCart, payload.editingLineId, {
+            item: payload.item,
+            sizeLabel: payload.sizeLabel,
+            addons: payload.addons,
+            quantity: payload.quantity,
+            note: payload.note,
+          });
+        }
+        return addOrMergeCartItem(baseCart, {
+          item: payload.item,
+          sizeLabel: payload.sizeLabel,
+          addons: payload.addons,
+          quantity: payload.quantity,
+          note: payload.note,
+        });
+      });
+      setModalItem(null);
+      setEditingLine(null);
+      setRevalidation(null);
+      flashQuickFeedback(
+        payload.editingLineId ? `Updated ${payload.item.name}` : `Added ${payload.item.name}`
+      );
+    },
+    [commitCart, flashQuickFeedback, restaurant]
+  );
+
+  const handleChangeQuantity = useCallback(
+    (lineId: string, nextQuantity: number) => {
+      let nextCartSnapshot: CartContainer | null = null;
+      commitCart((prev) => {
+        const next = updateCartItemQuantity(prev, lineId, nextQuantity);
+        nextCartSnapshot = next;
+        return next;
+      });
+      if (revalidation && nextCartSnapshot) {
+        const updatedSnapshot: CartContainer = nextCartSnapshot;
+        if (updatedSnapshot.items.length === 0) {
+          setRevalidation(null);
+        } else {
+          setRevalidation(revalidateCart(updatedSnapshot, restaurant, items));
+        }
+      }
+    },
+    [commitCart, items, restaurant, revalidation]
+  );
+
+  const handleRemoveLine = useCallback(
+    (lineId: string) => {
+      let nextCartSnapshot: CartContainer | null = null;
+      commitCart((prev) => {
+        const next = removeCartItem(prev, lineId);
+        nextCartSnapshot = next;
+        return next;
+      });
+      if (revalidation && nextCartSnapshot) {
+        const updatedSnapshot: CartContainer = nextCartSnapshot;
+        if (updatedSnapshot.items.length === 0) {
+          setRevalidation(null);
+        } else {
+          setRevalidation(revalidateCart(updatedSnapshot, restaurant, items));
+        }
+      }
+    },
+    [commitCart, items, restaurant, revalidation]
+  );
+
+  const handleClearCart = useCallback(() => {
+    commitCart((prev) => clearCart(prev));
+    setRevalidation(null);
+  }, [commitCart]);
+
+  const handleAcceptPrices = useCallback(() => {
+    if (!revalidation) return;
+    let nextCartSnapshot: CartContainer | null = null;
+    commitCart((prev) => {
+      const next = applyRevalidatedPrices(prev, revalidation);
+      nextCartSnapshot = next;
+      return next;
+    });
+    if (nextCartSnapshot) {
+      setRevalidation(revalidateCart(nextCartSnapshot, restaurant, items));
+    }
+    flashQuickFeedback('Updated prices accepted');
+  }, [commitCart, flashQuickFeedback, items, restaurant, revalidation]);
+
+  const handleEditLine = useCallback(
+    (line: CartLineItem) => {
+      const liveItem = items.find((i) => i.id === line.itemId);
+      if (!liveItem || liveItem.soldOut) return;
+      setEditingLine(line);
+      setModalItem(liveItem);
+    },
+    [items]
+  );
+
+  const handleProceedToCheckout = useCallback(async () => {
+    if (cart.items.length === 0) return;
+    setCheckoutReadyNotice(null);
+    const result = await runLiveRevalidation(cart);
+    if (!result) return;
+    if (result.orderingBlocked || result.hasHardBlocker || result.hasPriceChange) {
+      return;
+    }
+    setCheckoutReadyNotice('Cart verified — checkout opens in Milestone M4');
+  }, [cart, runLiveRevalidation]);
+
+  const handleJumpCategory = useCallback((categoryId: string) => {
+    setActiveCategoryId(categoryId);
+    const element = document.getElementById(`cat-${categoryId}`);
+    if (element) {
+      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   const availability = useMemo(
     () => (restaurant ? evaluateRestaurantAvailability(restaurant) : null),
@@ -185,18 +509,45 @@ export function CustomerMenuPage() {
       .filter((group) => group.items.length > 0);
   }, [categories, items]);
 
+  const featuredItem = useMemo(
+    () => items.find((item) => item.visible && !item.soldOut) ?? null,
+    [items]
+  );
+
+  const qtyByItemId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of cart.items) {
+      map.set(line.itemId, (map.get(line.itemId) ?? 0) + line.quantity);
+    }
+    return map;
+  }, [cart.items]);
+
+  const cartItemCount = useMemo(() => computeCartItemCount(cart.items), [cart.items]);
+  const cartSubtotal = useMemo(() => computeCartSubtotal(cart.items), [cart.items]);
+
   if (loading) {
     return (
-      <div className="space-y-8" aria-busy="true" aria-label="Loading restaurant menu">
-        <div className="space-y-3 border border-slate-200 bg-white p-8">
-          <div className="h-4 w-32 animate-pulse rounded bg-slate-200" />
-          <div className="h-8 w-64 animate-pulse rounded bg-slate-200" />
-          <div className="h-4 w-80 max-w-full animate-pulse rounded bg-slate-100" />
+      <div className="space-y-6" aria-busy="true" aria-label="Loading restaurant menu">
+        <div className="space-y-3 rounded-3xl border border-menu-border bg-menu-panel p-6">
+          <div className="h-4 w-28 animate-pulse rounded-full bg-menu-card" />
+          <div className="h-8 w-60 animate-pulse rounded-full bg-menu-card" />
+          <div className="h-4 w-72 max-w-full animate-pulse rounded-full bg-menu-card/70" />
         </div>
-        <div className="space-y-4 border border-slate-200 bg-white p-8">
-          <div className="h-5 w-40 animate-pulse rounded bg-slate-200" />
-          <div className="h-20 w-full animate-pulse rounded bg-slate-100" />
-          <div className="h-20 w-full animate-pulse rounded bg-slate-100" />
+        <div className="flex gap-2 overflow-hidden">
+          <div className="h-10 w-24 animate-pulse rounded-full bg-menu-card" />
+          <div className="h-10 w-24 animate-pulse rounded-full bg-menu-card" />
+        </div>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
+          {[1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className="space-y-3 rounded-2xl border border-menu-border bg-menu-card p-3"
+            >
+              <div className="aspect-4/3 w-full animate-pulse rounded-2xl bg-menu-panel" />
+              <div className="h-4 w-3/4 animate-pulse rounded bg-menu-panel" />
+              <div className="h-4 w-1/2 animate-pulse rounded bg-menu-panel" />
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -205,24 +556,24 @@ export function CustomerMenuPage() {
   if (error) {
     const looksLikeIndexError = error.toLowerCase().includes('index');
     return (
-      <section className="max-w-2xl border border-slate-200 bg-white p-8">
+      <section className="max-w-2xl rounded-3xl border border-menu-border bg-menu-panel p-8">
         <div className="flex items-start gap-3">
-          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700" aria-hidden="true" />
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
           <div>
-            <h1 className="font-display text-xl font-semibold text-slate-900">
+            <h1 className="font-display text-xl font-semibold text-menu-text">
               Could not load this menu
             </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            <p className="mt-2 text-sm leading-relaxed text-menu-muted">
               {looksLikeIndexError
-                ? 'The Firestore composite index on restaurants (slug ASC, status ASC) is missing or still building. Deploy firestore.indexes.json or create it in Firebase Console.'
+                ? 'The Firestore composite index on restaurants (slug ASC, status ASC) is missing or still building.'
                 : 'A Firestore read error occurred while loading this restaurant link.'}
             </p>
-            <pre className="mt-4 overflow-x-auto border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-700">
+            <pre className="mt-4 overflow-x-auto rounded-2xl border border-menu-border bg-menu-card p-3 font-mono text-xs text-menu-muted">
               {error}
             </pre>
             <Link
               to="/"
-              className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
+              className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-menu-lime hover:text-menu-lime-hover whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               Back to overview
@@ -235,18 +586,18 @@ export function CustomerMenuPage() {
 
   if (!restaurant) {
     return (
-      <section className="max-w-2xl border border-slate-200 bg-white p-8">
-        <p className="font-mono text-xs text-slate-500">Slug: {slug}</p>
-        <h1 className="mt-3 font-display text-2xl font-semibold tracking-tight text-slate-900">
+      <section className="max-w-2xl rounded-3xl border border-menu-border bg-menu-panel p-8">
+        <p className="font-mono text-xs text-menu-subtle">Slug: {slug}</p>
+        <h1 className="mt-3 font-display text-2xl font-semibold tracking-tight text-menu-text">
           Restaurant not found
         </h1>
-        <p className="mt-3 text-sm leading-relaxed text-slate-600">
+        <p className="mt-3 text-sm leading-relaxed text-menu-muted">
           We could not find an active ordering page for this link. Double-check the URL or return to
           the overview to enter a different slug.
         </p>
         <Link
           to="/"
-          className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
+          className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-menu-lime hover:text-menu-lime-hover whitespace-nowrap shrink-0"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back to overview
@@ -257,17 +608,17 @@ export function CustomerMenuPage() {
 
   if (restaurant.status === RestaurantStatus.DEACTIVATED) {
     return (
-      <section className="max-w-2xl border border-slate-200 bg-white p-8">
-        <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900">
+      <section className="max-w-2xl rounded-3xl border border-menu-border bg-menu-panel p-8">
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-menu-text">
           {restaurant.name || 'Restaurant'}
         </h1>
-        <p className="mt-3 text-sm font-medium text-slate-900">Not taking orders</p>
-        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+        <p className="mt-3 text-sm font-semibold text-amber-300">Not taking orders</p>
+        <p className="mt-2 text-sm leading-relaxed text-menu-muted">
           This restaurant is currently not accepting online orders. Please check back later.
         </p>
         <Link
           to="/"
-          className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
+          className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-menu-lime hover:text-menu-lime-hover whitespace-nowrap shrink-0"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back to overview
@@ -276,23 +627,21 @@ export function CustomerMenuPage() {
     );
   }
 
-  const accentStyle =
-    restaurant.branding?.accentColor && /^#[0-9a-fA-F]{6}$/.test(restaurant.branding.accentColor)
-      ? restaurant.branding.accentColor
-      : undefined;
-
   const serviceSummary = [
-    restaurant.supportsDelivery ? `Delivery (${formatPrice(restaurant.deliveryFee)} · ${restaurant.deliveryRadiusKm} km)` : null,
+    restaurant.supportsDelivery
+      ? `Delivery (${formatInr(restaurant.deliveryFee)} · ${restaurant.deliveryRadiusKm} km)`
+      : null,
     restaurant.supportsTakeaway ? 'Takeaway' : null,
   ]
     .filter(Boolean)
     .join(' · ');
 
   return (
-    <div className="space-y-8">
-      <div className="border border-slate-200 bg-white">
+    <div className="space-y-6">
+      {/* Compact menu hero header (pure UI, no schema change, does not delay load) */}
+      <section className="overflow-hidden rounded-3xl border border-menu-border bg-menu-panel">
         {restaurant.branding?.bannerUrl && (
-          <div className="h-40 w-full overflow-hidden border-b border-slate-200 bg-slate-100">
+          <div className="h-32 w-full overflow-hidden border-b border-menu-border bg-menu-card sm:h-40">
             <img
               src={restaurant.branding.bannerUrl}
               alt={`${restaurant.name} banner`}
@@ -302,83 +651,125 @@ export function CustomerMenuPage() {
           </div>
         )}
 
-        <div className="p-6 sm:p-8">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <p className="font-mono text-xs text-slate-500">
-                /customer/{restaurant.slug}
+        <div className="p-5 sm:p-7">
+          <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                <span className="font-mono text-menu-subtle">/customer/{restaurant.slug}</span>
                 {availability && (
-                  <>
-                    {' · '}
-                    <span
-                      className={`font-sans font-semibold ${
-                        availability.canOrder ? 'text-teal-700' : 'text-amber-800'
-                      }`}
-                    >
-                      {availability.headline}
-                    </span>
-                  </>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                      availability.canOrder
+                        ? 'bg-menu-lime/15 text-menu-lime'
+                        : 'bg-amber-950/70 text-amber-300'
+                    }`}
+                  >
+                    {availability.headline}
+                  </span>
                 )}
-              </p>
-              <h1
-                className="mt-2 font-display text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl"
-                style={accentStyle ? { color: accentStyle } : undefined}
-              >
+              </div>
+
+              <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight text-menu-text sm:text-3xl">
                 {restaurant.name}
               </h1>
               {restaurant.branding?.tagline && (
-                <p className="mt-1.5 text-sm text-slate-600">{restaurant.branding.tagline}</p>
+                <p className="mt-1.5 text-sm leading-relaxed text-menu-muted">
+                  {restaurant.branding.tagline}
+                </p>
               )}
+
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                {restaurant.phone && (
+                  <a
+                    href={`tel:${restaurant.phone.replace(/\s+/g, '')}`}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-menu-border bg-menu-card px-3.5 py-1.5 text-xs font-medium text-menu-text transition-all duration-100 hover:border-menu-subtle active:scale-[0.97] whitespace-nowrap shrink-0"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-menu-lime" aria-hidden="true" />
+                    {restaurant.phone}
+                  </a>
+                )}
+                {restaurant.fssaiNumber && (
+                  <span className="inline-flex min-h-9 items-center rounded-full border border-menu-border bg-menu-card/60 px-3.5 py-1.5 font-mono text-[11px] text-menu-muted tabular-nums">
+                    FSSAI {restaurant.fssaiNumber}
+                  </span>
+                )}
+              </div>
             </div>
 
-            {restaurant.phone && (
-              <a
-                href={`tel:${restaurant.phone.replace(/\s+/g, '')}`}
-                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-              >
-                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                {restaurant.phone}
-              </a>
+            {/* One featured visible available item (optional hero card) */}
+            {featuredItem && (
+              <div className="flex w-full items-center gap-3 rounded-2xl border border-menu-border bg-menu-card p-3 md:w-72 shrink-0">
+                <ProductImage
+                  imageUrl={featuredItem.imageUrl}
+                  name={featuredItem.name}
+                  className="h-16 w-16 shrink-0 rounded-xl border border-menu-border/60"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-menu-lime">
+                    Featured dish
+                  </p>
+                  <p className="mt-0.5 font-display text-sm font-semibold text-menu-text truncate">
+                    {featuredItem.name}
+                  </p>
+                  <p className="font-mono text-xs text-menu-muted tabular-nums">
+                    {formatInr(featuredItem.price)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (featuredItem.sizes.length > 0 || featuredItem.addons.length > 0) {
+                      setEditingLine(null);
+                      setModalItem(featuredItem);
+                    } else {
+                      handleQuickAdd(featuredItem);
+                    }
+                  }}
+                  aria-label={`Quick add ${featuredItem.name}`}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-menu-lime text-menu-canvas transition-all duration-100 hover:bg-menu-lime-hover active:scale-90 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                </button>
+              </div>
             )}
           </div>
 
-          <dl className="mt-6 grid grid-cols-1 gap-x-8 gap-y-3 border-t border-slate-200 pt-5 text-xs text-slate-600 sm:grid-cols-3">
+          <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-menu-border pt-4 text-xs sm:grid-cols-2">
             <div>
-              <dt className="font-medium text-slate-500">Today&apos;s hours</dt>
-              <dd className="mt-0.5 font-mono text-slate-900 tabular-nums">
+              <dt className="text-menu-subtle">Today&apos;s hours (IST)</dt>
+              <dd className="mt-0.5 font-mono text-menu-text tabular-nums">
                 {availability?.todayHoursLabel ?? 'Unavailable'}
               </dd>
             </div>
             <div>
-              <dt className="font-medium text-slate-500">FSSAI licence</dt>
-              <dd className="mt-0.5 font-mono text-slate-900 tabular-nums">
-                {restaurant.fssaiNumber || 'Not listed'}
-              </dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-500">Service options</dt>
-              <dd className="mt-0.5 text-slate-900">{serviceSummary || 'Contact restaurant'}</dd>
+              <dt className="text-menu-subtle">Service options</dt>
+              <dd className="mt-0.5 text-menu-text">{serviceSummary || 'Contact restaurant'}</dd>
             </div>
           </dl>
 
           {availability && (
             <div
-              className={`mt-5 flex items-start gap-2.5 border px-4 py-3 text-xs ${
+              className={`mt-4 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-xs ${
                 availability.canOrder
-                  ? 'border-slate-200 bg-slate-50 text-slate-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-900'
+                  ? 'border-menu-border bg-menu-card/60 text-menu-muted'
+                  : 'border-amber-400/35 bg-amber-950/45 text-amber-100'
               }`}
             >
-              <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <Clock
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  availability.canOrder ? 'text-menu-lime' : 'text-amber-300'
+                }`}
+                aria-hidden="true"
+              />
               <p className="leading-relaxed">{availability.detail}</p>
             </div>
           )}
 
-          <div className="mt-4">
+          <div className="mt-3">
             <button
               type="button"
               onClick={() => setHoursOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 transition-colors hover:text-slate-900 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-menu-muted transition-colors hover:text-menu-text cursor-pointer"
               aria-expanded={hoursOpen}
             >
               {hoursOpen ? (
@@ -390,11 +781,11 @@ export function CustomerMenuPage() {
             </button>
 
             {hoursOpen && (
-              <dl className="mt-3 grid max-w-md grid-cols-2 gap-x-4 gap-y-1.5 border border-slate-200 bg-slate-50 p-4 text-xs">
+              <dl className="mt-3 grid max-w-md grid-cols-2 gap-x-4 gap-y-1.5 rounded-2xl border border-menu-border bg-menu-card p-4 text-xs">
                 {DISPLAY_WEEKDAYS.map(({ key, label }) => (
                   <div key={key} className="contents">
-                    <dt className="font-medium text-slate-700">{label}</dt>
-                    <dd className="text-right font-mono text-slate-900 tabular-nums">
+                    <dt className="font-medium text-menu-muted">{label}</dt>
+                    <dd className="text-right font-mono text-menu-text tabular-nums">
                       {formatShortHours(restaurant.openingHours?.[key])}
                     </dd>
                   </div>
@@ -403,12 +794,39 @@ export function CustomerMenuPage() {
             )}
           </div>
         </div>
-      </div>
+      </section>
 
+      {/* Horizontal scrollable category jump pills (no search, no filters) */}
+      {groupedCategories.length > 0 && (
+        <nav
+          aria-label="Menu categories"
+          className="no-scrollbar sticky top-0 z-20 -mx-4 flex items-center gap-2 overflow-x-auto bg-menu-canvas/95 px-4 py-3 backdrop-blur-xs sm:-mx-0 sm:px-0"
+        >
+          {groupedCategories.map(({ category }) => {
+            const active = activeCategoryId === category.id;
+            return (
+              <button
+                key={category.id}
+                type="button"
+                onClick={() => handleJumpCategory(category.id)}
+                className={`min-h-9 shrink-0 rounded-full border px-4 py-1.5 text-xs font-semibold transition-all duration-100 active:scale-[0.96] whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'border-menu-lime bg-menu-lime text-menu-canvas'
+                    : 'border-menu-border bg-menu-card text-menu-muted hover:text-menu-text'
+                }`}
+              >
+                {category.name}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Menu grid sections (2 columns on mobile) */}
       {groupedCategories.length === 0 ? (
-        <section className="border border-slate-200 bg-white p-8 text-center">
-          <h2 className="font-display text-lg font-semibold text-slate-900">Menu is empty</h2>
-          <p className="mt-2 text-sm text-slate-600">
+        <section className="rounded-3xl border border-menu-border bg-menu-panel p-8 text-center">
+          <h2 className="font-display text-lg font-semibold text-menu-text">Menu is empty</h2>
+          <p className="mt-2 text-sm text-menu-muted">
             No visible categories or menu items are published for this restaurant yet.
           </p>
         </section>
@@ -417,23 +835,34 @@ export function CustomerMenuPage() {
           {groupedCategories.map(({ category, items: categoryItems }) => (
             <section
               key={category.id}
-              aria-labelledby={`cat-${category.id}`}
-              className="border border-slate-200 bg-white px-6 py-6 sm:px-8"
+              id={`cat-${category.id}`}
+              aria-labelledby={`heading-cat-${category.id}`}
+              className="scroll-mt-20 space-y-3"
             >
-              <div className="border-b border-slate-200 pb-3">
+              <div className="flex items-baseline justify-between gap-2 px-0.5">
                 <h2
-                  id={`cat-${category.id}`}
-                  className="font-display text-xl font-semibold tracking-tight text-slate-900"
+                  id={`heading-cat-${category.id}`}
+                  className="font-display text-lg font-semibold tracking-tight text-menu-text sm:text-xl"
                 >
                   {category.name}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                <span className="text-xs text-menu-subtle tabular-nums">
                   {categoryItems.length} {categoryItems.length === 1 ? 'item' : 'items'}
-                </p>
+                </span>
               </div>
-              <div className="divide-y divide-slate-200">
+
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
                 {categoryItems.map((item) => (
-                  <MenuItemCard key={item.id} item={item} />
+                  <ProductGridCard
+                    key={item.id}
+                    item={item}
+                    qtyInCart={qtyByItemId.get(item.id) ?? 0}
+                    onOpenOptions={(chosen) => {
+                      setEditingLine(null);
+                      setModalItem(chosen);
+                    }}
+                    onQuickAdd={handleQuickAdd}
+                  />
                 ))}
               </div>
             </section>
@@ -444,12 +873,100 @@ export function CustomerMenuPage() {
       <div className="pt-2">
         <Link
           to="/"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-menu-lime hover:text-menu-lime-hover whitespace-nowrap shrink-0"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back to overview
         </Link>
       </div>
+
+      {/* Transient <100ms optimistic add/edit confirmation pill */}
+      {quickFeedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-full border border-menu-lime/40 bg-menu-panel px-4 py-2 text-xs font-semibold text-menu-lime shadow-lg whitespace-nowrap"
+        >
+          {quickFeedback}
+        </div>
+      )}
+
+      {/* Sticky bottom View Cart bar (NO bottom tab bar) */}
+      <div className="fixed inset-x-4 bottom-4 z-30 mx-auto max-w-lg sm:bottom-6">
+        <button
+          type="button"
+          onClick={handleOpenCart}
+          className="flex min-h-14 w-full items-center justify-between gap-3 rounded-full border border-menu-border bg-menu-panel/95 px-4 py-2.5 text-menu-text shadow-2xl backdrop-blur-md transition-all duration-100 hover:border-menu-subtle active:scale-[0.98] cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold tabular-nums ${
+                cartItemCount > 0
+                  ? 'bg-menu-lime text-menu-canvas'
+                  : 'bg-menu-card text-menu-muted'
+              }`}
+            >
+              {cartItemCount > 0 ? cartItemCount : <ShoppingBag className="h-4 w-4" aria-hidden="true" />}
+            </span>
+            <div className="text-left min-w-0">
+              <p className="text-xs font-medium text-menu-muted leading-tight">
+                {cartItemCount === 0
+                  ? 'Cart is empty'
+                  : `${cartItemCount} ${cartItemCount === 1 ? 'item' : 'items'} in cart`}
+              </p>
+              <p className="font-mono text-sm font-semibold text-menu-text tabular-nums leading-tight">
+                {formatInr(cartSubtotal)}
+              </p>
+            </div>
+          </div>
+
+          <span className="inline-flex min-h-10 items-center rounded-full bg-menu-lime px-5 text-xs font-semibold text-menu-canvas whitespace-nowrap shrink-0">
+            View Cart
+          </span>
+        </button>
+      </div>
+
+      {/* Item Options Bottom Sheet */}
+      {modalItem && (
+        <ItemOptionsModal
+          item={modalItem}
+          editingLine={editingLine}
+          onClose={() => {
+            setModalItem(null);
+            setEditingLine(null);
+          }}
+          onSubmit={handleModalSubmit}
+        />
+      )}
+
+      {/* Cart Drawer */}
+      <CartDrawer
+        open={cartOpen}
+        restaurantName={restaurant.name}
+        cart={cart}
+        fallbackAvailability={
+          availability ?? {
+            canBrowse: false,
+            canOrder: false,
+            state: 'unavailable',
+            headline: 'Unavailable',
+            detail: 'Restaurant unavailable.',
+            todayHoursLabel: 'Unavailable',
+          }
+        }
+        revalidating={revalidating}
+        revalidationError={revalidationError}
+        revalidation={revalidation}
+        checkoutReadyNotice={checkoutReadyNotice}
+        onClose={() => setCartOpen(false)}
+        onRecheck={() => void runLiveRevalidation(cart)}
+        onAcceptPrices={handleAcceptPrices}
+        onChangeQuantity={handleChangeQuantity}
+        onEditLine={handleEditLine}
+        onRemoveLine={handleRemoveLine}
+        onClearCart={handleClearCart}
+        onProceedToCheckout={() => void handleProceedToCheckout()}
+      />
     </div>
   );
 }

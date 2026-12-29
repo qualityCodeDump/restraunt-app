@@ -1,10 +1,13 @@
 import {
   collection,
+  doc,
+  getDoc,
   getDocs,
   limit,
   query,
   where,
   type DocumentData,
+  type DocumentSnapshot,
   type QueryDocumentSnapshot,
   type Timestamp,
 } from 'firebase/firestore';
@@ -31,8 +34,8 @@ export const QUERY_LIMITS = {
   MENU_ITEMS_PUBLIC: 100,
 } as const;
 
-function mapRestaurantDoc(snap: QueryDocumentSnapshot<DocumentData>): RestaurantDoc {
-  const data = snap.data();
+function mapRestaurantDoc(snap: DocumentSnapshot<DocumentData>): RestaurantDoc {
+  const data = snap.data() ?? {};
   const statusRaw = String(data.status ?? RestaurantStatus.SETUP);
   const status = Object.values(RestaurantStatus).includes(statusRaw as RestaurantStatus)
     ? (statusRaw as RestaurantStatus)
@@ -116,6 +119,43 @@ export async function getRestaurantBySlug(slug: string): Promise<RestaurantDoc |
 }
 
 /**
+ * Re-reads a single restaurant document by ID (1 read) for cart/checkout revalidation.
+ */
+export async function getRestaurantById(restaurantId: string): Promise<RestaurantDoc | null> {
+  if (!restaurantId || !restaurantId.trim()) return null;
+  const path = `${COLLECTION_PATHS.restaurants}/${restaurantId}`;
+  try {
+    const snapshot = await getDoc(doc(db, COLLECTION_PATHS.restaurants, restaurantId));
+    if (!snapshot.exists()) return null;
+    return mapRestaurantDoc(snapshot);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Re-reads bounded visible menu items (limit 100) for cart/checkout revalidation.
+ * Preferred over per-item getDoc to avoid 403 permission errors on hidden items.
+ */
+export async function getVisibleMenuItems(restaurantId: string): Promise<MenuItemDoc[]> {
+  if (!restaurantId || !restaurantId.trim()) return [];
+  const itemsPath = COLLECTION_PATHS.menuItems(restaurantId);
+  try {
+    const itemsQuery = query(
+      collection(db, itemsPath),
+      where('visible', '==', true),
+      limit(QUERY_LIMITS.MENU_ITEMS_PUBLIC)
+    );
+    const itemsSnap = await getDocs(itemsQuery);
+    return itemsSnap.docs
+      .map(mapMenuItemDoc)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, itemsPath);
+  }
+}
+
+/**
  * Loads public non-hidden categories and visible menu items for an active restaurant.
  * Uses bounded one-time reads only (zero realtime listeners).
  */
@@ -125,10 +165,7 @@ export async function getPublicMenu(restaurant: RestaurantDoc): Promise<PublicMe
   }
 
   const categoriesPath = COLLECTION_PATHS.categories(restaurant.id);
-  const itemsPath = COLLECTION_PATHS.menuItems(restaurant.id);
-
   let categories: CategoryDoc[] = [];
-  let items: MenuItemDoc[] = [];
 
   try {
     const categoriesQuery = query(
@@ -144,19 +181,6 @@ export async function getPublicMenu(restaurant: RestaurantDoc): Promise<PublicMe
     handleFirestoreError(error, OperationType.LIST, categoriesPath);
   }
 
-  try {
-    const itemsQuery = query(
-      collection(db, itemsPath),
-      where('visible', '==', true),
-      limit(QUERY_LIMITS.MENU_ITEMS_PUBLIC)
-    );
-    const itemsSnap = await getDocs(itemsQuery);
-    items = itemsSnap.docs
-      .map(mapMenuItemDoc)
-      .sort((a, b) => a.name.localeCompare(b.name));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, itemsPath);
-  }
-
+  const items = await getVisibleMenuItems(restaurant.id);
   return { restaurant, categories, items };
 }

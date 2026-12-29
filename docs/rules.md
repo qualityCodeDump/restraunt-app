@@ -185,11 +185,11 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 > **Progress (2026-12-28):** Verified complete — composite index (`restaurants`: `slug` ASC, `status` ASC) enabled, `scripts/seed-m1.mjs` ran twice idempotently (Tenant A `demo-restaurant`, Tenant B `other-restaurant`, hidden/sold-out items, orders/customer, `user-seed-inactive`), `scripts/verify-isolation-m1.mjs` passed 10/10, and browser checks passed on `https://gen-lang-client-0751534156.web.app`.
 
 ### M2 — Roles, custom claims, guard routing
-- [ ] Local admin script sets claims for one owner, one staff, one admin, one customer.
-- [ ] Client reads claims and routes each role to its interface.
-- [ ] Deactivated user refused at rules level.
+- [x] Local admin script sets claims for one owner, one staff, one admin, one customer.
+- [x] Client reads claims and routes each role to its interface.
+- [x] Deactivated user refused at rules level.
 - **Done when:** each role lands on the correct route and a deactivated user sees refusal.
-> **Progress (2026-12-28):** Implementation complete and M2 `firestore.rules` (own-doc `get` only on `users/{uid}`) deployed via `DeployRules`. Pending owner execution of `scripts/set-claims-m2.mjs` (`roles/firebaseauth.admin`) and browser verification (`TC-M2-08`–`TC-M2-16`).
+> **Progress (2026-12-29):** Verified complete — `roles/firebaseauth.admin` key created, `scripts/set-claims-m2.mjs` ran twice idempotently, Hosting redeployed via GitHub Actions on `main`, and all M2 browser checks (`TC-M2-08`–`TC-M2-16`) plus M1 public menu regression spot-check passed on `https://gen-lang-client-0751534156.web.app`.
 
 ### M3 — Customer browsing + cart
 - [ ] Menu loads by slug without login; shows open/closed state and branding.
@@ -197,6 +197,7 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 - [ ] Cart stored on device, separate per restaurant.
 - [ ] Cart and checkout re-check price/availability against Firestore.
 - **Done when:** browse → add → edit → remove works; sold-out and price-change acknowledgements are enforced.
+> **Progress (2026-12-29):** Implemented (`src/lib/cart.ts`, `src/components/ItemOptionsModal.tsx`, `src/components/CartDrawer.tsx`, dark forest-black `CustomerMenuPage.tsx` with hero header, category pills, 2-col mobile grid, sticky cart bar). Pending owner browser verification (`TC-M3-07`–`TC-M3-18`).
 
 ### M4 — Checkout, auth, order creation
 - [ ] Google sign-in gate at checkout; cart preserved across sign-in.
@@ -274,6 +275,24 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 - [ ] Add Firestore realtime listeners where polling is now the bottleneck.
 - [ ] Add FCM push notifications.
 - [ ] Configure production email (SMTP) for password resets if needed.
+
+---
+
+## 5.1 Customer-facing design-system baseline
+
+Adopted in Milestone M3 (`src/index.css`, `docs/M3.md`) for all future customer-facing milestones (M4, M5, etc.) without violating Section 1 scope walls:
+- **Palette:** Deep charcoal/forest-black surfaces (`#111612` canvas, `#18201A` panels, `#202A23` elevated cards, `#2A362E` hairline borders), lime-green primary accent (`#8CE070` / hover `#9AE67E`) with dark `#111612` text, crisp white/light-gray typography (`#F5F7F5` / `#B7C2BA` / `#87968B`).
+- **Shapes & currency:** Soft rounded corners (`16px–24px`), pill CTAs/chips (`rounded-full`), tabular numerals, INR `₹` (`en-IN`) formatting only.
+- **Responsiveness:** Local UI interactions respond in `<100ms` via optimistic/local state, CSS transitions, and `touch-action: manipulation`; async Firestore checks show non-blocking inline verifying states.
+- **No mockup creep:** Never introduce search/AI badges, filters, ratings/stars, unrequested promo banners, bottom tab bars, or splash onboarding gates unless explicitly approved into a milestone.
+
+---
+
+## 5.2 Deferred backlog (docs only — do NOT implement until scheduled)
+
+- **Offer banner:** Owner-toggled restaurant offer strip shown on the customer menu. Deferred to **M8 or later**. Requires a restaurant schema field, owner-write Security Rules, a restaurant dashboard toggle, seed update, and tests.
+- **Full onboarding screen:** Deferred. The compact optional menu hero header (branding + one featured visible available item) is the only M3 adaptation.
+- **Bottom tab bar:** Deferred until multiple customer destinations exist (post **M5/M7**).
 
 ---
 
