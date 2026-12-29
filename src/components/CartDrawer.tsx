@@ -49,6 +49,7 @@ interface CartDrawerProps {
   onRemoveLine: (lineId: string) => void;
   onClearCart: () => void;
   onProceedToCheckout: () => void;
+  suppressEscape?: boolean;
 }
 
 export function CartDrawer({
@@ -68,15 +69,16 @@ export function CartDrawer({
   onRemoveLine,
   onClearCart,
   onProceedToCheckout,
+  suppressEscape = false,
 }: CartDrawerProps) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || suppressEscape) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, suppressEscape, onClose]);
 
   if (!open) return null;
 
@@ -318,9 +320,21 @@ export function CartDrawer({
                             {formatInr(line.lineTotal)}
                           </p>
                         )}
-                        <p className="font-mono text-[11px] text-menu-subtle tabular-nums">
-                          {formatInr(line.unitPrice)} ea
-                        </p>
+                        {issue === 'price_changed' &&
+                        lineCheck?.newUnitPrice !== undefined ? (
+                          <p className="font-mono text-[11px] tabular-nums">
+                            <span className="line-through text-menu-subtle">
+                              {formatInr(line.unitPrice)}
+                            </span>{' '}
+                            <span className="text-menu-lime">
+                              {formatInr(lineCheck.newUnitPrice)} ea
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="font-mono text-[11px] text-menu-subtle tabular-nums">
+                            {formatInr(line.unitPrice)} ea
+                          </p>
+                        )}
                       </div>
                     </div>
 

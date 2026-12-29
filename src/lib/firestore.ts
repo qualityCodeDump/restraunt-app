@@ -2,7 +2,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   where,
@@ -70,18 +72,36 @@ function mapCategoryDoc(snap: QueryDocumentSnapshot<DocumentData>): CategoryDoc 
   };
 }
 
+function normalizeOptionList(raw: unknown): Array<{ label: string; price: number }> {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        Boolean(entry && typeof entry === 'object')
+    )
+    .map((entry) => ({
+      label: String(entry.label ?? '').trim(),
+      price: Number(entry.price ?? 0),
+    }))
+    .filter(
+      (entry) =>
+        entry.label.length > 0 && Number.isFinite(entry.price) && entry.price >= 0
+    );
+}
+
 function mapMenuItemDoc(snap: QueryDocumentSnapshot<DocumentData>): MenuItemDoc {
   const data = snap.data();
+  const parsedPrice = Number(data.price ?? 0);
   return {
     id: snap.id,
     name: String(data.name ?? ''),
     categoryId: String(data.categoryId ?? ''),
     description: String(data.description ?? ''),
     ingredients: String(data.ingredients ?? ''),
-    price: Number(data.price ?? 0),
+    price: Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0,
     imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
-    sizes: Array.isArray(data.sizes) ? (data.sizes as MenuItemSize[]) : [],
-    addons: Array.isArray(data.addons) ? (data.addons as MenuItemAddon[]) : [],
+    sizes: normalizeOptionList(data.sizes) as MenuItemSize[],
+    addons: normalizeOptionList(data.addons) as MenuItemAddon[],
     calories: typeof data.calories === 'number' ? data.calories : null,
     visible: Boolean(data.visible ?? true),
     soldOut: Boolean(data.soldOut ?? false),
@@ -120,12 +140,17 @@ export async function getRestaurantBySlug(slug: string): Promise<RestaurantDoc |
 
 /**
  * Re-reads a single restaurant document by ID (1 read) for cart/checkout revalidation.
+ * Pass `{ fromServer: true }` to bypass the Firestore client cache and always read live server state.
  */
-export async function getRestaurantById(restaurantId: string): Promise<RestaurantDoc | null> {
+export async function getRestaurantById(
+  restaurantId: string,
+  options?: { fromServer?: boolean }
+): Promise<RestaurantDoc | null> {
   if (!restaurantId || !restaurantId.trim()) return null;
   const path = `${COLLECTION_PATHS.restaurants}/${restaurantId}`;
   try {
-    const snapshot = await getDoc(doc(db, COLLECTION_PATHS.restaurants, restaurantId));
+    const ref = doc(db, COLLECTION_PATHS.restaurants, restaurantId);
+    const snapshot = options?.fromServer ? await getDocFromServer(ref) : await getDoc(ref);
     if (!snapshot.exists()) return null;
     return mapRestaurantDoc(snapshot);
   } catch (error) {
@@ -136,8 +161,12 @@ export async function getRestaurantById(restaurantId: string): Promise<Restauran
 /**
  * Re-reads bounded visible menu items (limit 100) for cart/checkout revalidation.
  * Preferred over per-item getDoc to avoid 403 permission errors on hidden items.
+ * Pass `{ fromServer: true }` to bypass the Firestore client cache and always read live server state.
  */
-export async function getVisibleMenuItems(restaurantId: string): Promise<MenuItemDoc[]> {
+export async function getVisibleMenuItems(
+  restaurantId: string,
+  options?: { fromServer?: boolean }
+): Promise<MenuItemDoc[]> {
   if (!restaurantId || !restaurantId.trim()) return [];
   const itemsPath = COLLECTION_PATHS.menuItems(restaurantId);
   try {
@@ -146,7 +175,9 @@ export async function getVisibleMenuItems(restaurantId: string): Promise<MenuIte
       where('visible', '==', true),
       limit(QUERY_LIMITS.MENU_ITEMS_PUBLIC)
     );
-    const itemsSnap = await getDocs(itemsQuery);
+    const itemsSnap = options?.fromServer
+      ? await getDocsFromServer(itemsQuery)
+      : await getDocs(itemsQuery);
     return itemsSnap.docs
       .map(mapMenuItemDoc)
       .sort((a, b) => a.name.localeCompare(b.name));

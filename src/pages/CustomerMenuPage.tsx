@@ -228,6 +228,7 @@ export function CustomerMenuPage() {
   const [revalidationError, setRevalidationError] = useState<string | null>(null);
   const [revalidation, setRevalidation] = useState<CartRevalidationResult | null>(null);
   const [checkoutReadyNotice, setCheckoutReadyNotice] = useState<string | null>(null);
+  const revalidationReqIdRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -238,6 +239,8 @@ export function CustomerMenuPage() {
     setItems([]);
     setCart(createEmptyCart('', slug));
     setCartOpen(false);
+    revalidationReqIdRef.current += 1;
+    setRevalidating(false);
     setRevalidation(null);
     setRevalidationError(null);
     setCheckoutReadyNotice(null);
@@ -316,13 +319,15 @@ export function CustomerMenuPage() {
   const runLiveRevalidation = useCallback(
     async (targetCart: CartContainer): Promise<CartRevalidationResult | null> => {
       if (!targetCart.restaurantId) return null;
+      const reqId = ++revalidationReqIdRef.current;
       setRevalidating(true);
       setRevalidationError(null);
       try {
         const [freshRestaurant, freshItems] = await Promise.all([
-          getRestaurantById(targetCart.restaurantId),
-          getVisibleMenuItems(targetCart.restaurantId),
+          getRestaurantById(targetCart.restaurantId, { fromServer: true }),
+          getVisibleMenuItems(targetCart.restaurantId, { fromServer: true }),
         ]);
+        if (reqId !== revalidationReqIdRef.current) return null;
         if (freshRestaurant) {
           setRestaurant(freshRestaurant);
         }
@@ -331,11 +336,14 @@ export function CustomerMenuPage() {
         setRevalidation(result);
         return result;
       } catch (err) {
+        if (reqId !== revalidationReqIdRef.current) return null;
         const message = err instanceof Error ? err.message : 'Revalidation failed.';
         setRevalidationError(message);
         return null;
       } finally {
-        setRevalidating(false);
+        if (reqId === revalidationReqIdRef.current) {
+          setRevalidating(false);
+        }
       }
     },
     []
@@ -378,73 +386,75 @@ export function CustomerMenuPage() {
       editingLineId?: string;
     }) => {
       if (!restaurant) return;
-      commitCart((prev) => {
-        const baseCart = prev.restaurantId ? prev : createEmptyCart(restaurant.id, restaurant.slug);
-        if (payload.editingLineId) {
-          return updateCartItemOptions(baseCart, payload.editingLineId, {
+      const baseCart = cart.restaurantId ? cart : createEmptyCart(restaurant.id, restaurant.slug);
+      const next = payload.editingLineId
+        ? updateCartItemOptions(baseCart, payload.editingLineId, {
+            item: payload.item,
+            sizeLabel: payload.sizeLabel,
+            addons: payload.addons,
+            quantity: payload.quantity,
+            note: payload.note,
+          })
+        : addOrMergeCartItem(baseCart, {
             item: payload.item,
             sizeLabel: payload.sizeLabel,
             addons: payload.addons,
             quantity: payload.quantity,
             note: payload.note,
           });
-        }
-        return addOrMergeCartItem(baseCart, {
-          item: payload.item,
-          sizeLabel: payload.sizeLabel,
-          addons: payload.addons,
-          quantity: payload.quantity,
-          note: payload.note,
-        });
-      });
+      setCheckoutReadyNotice(null);
+      if (next.restaurantId) {
+        saveCart(next);
+      }
+      setCart(next);
       setModalItem(null);
       setEditingLine(null);
-      setRevalidation(null);
+      if (cartOpen) {
+        setRevalidation(
+          next.items.length === 0 ? null : revalidateCart(next, restaurant, items)
+        );
+      } else {
+        setRevalidation(null);
+      }
       flashQuickFeedback(
         payload.editingLineId ? `Updated ${payload.item.name}` : `Added ${payload.item.name}`
       );
     },
-    [commitCart, flashQuickFeedback, restaurant]
+    [cart, cartOpen, flashQuickFeedback, items, restaurant]
   );
 
   const handleChangeQuantity = useCallback(
     (lineId: string, nextQuantity: number) => {
-      let nextCartSnapshot: CartContainer | null = null;
-      commitCart((prev) => {
-        const next = updateCartItemQuantity(prev, lineId, nextQuantity);
-        nextCartSnapshot = next;
-        return next;
-      });
-      if (revalidation && nextCartSnapshot) {
-        const updatedSnapshot: CartContainer = nextCartSnapshot;
-        if (updatedSnapshot.items.length === 0) {
-          setRevalidation(null);
-        } else {
-          setRevalidation(revalidateCart(updatedSnapshot, restaurant, items));
-        }
+      const next = updateCartItemQuantity(cart, lineId, nextQuantity);
+      setCheckoutReadyNotice(null);
+      if (next.restaurantId) {
+        saveCart(next);
+      }
+      setCart(next);
+      if (revalidation) {
+        setRevalidation(
+          next.items.length === 0 ? null : revalidateCart(next, restaurant, items)
+        );
       }
     },
-    [commitCart, items, restaurant, revalidation]
+    [cart, items, restaurant, revalidation]
   );
 
   const handleRemoveLine = useCallback(
     (lineId: string) => {
-      let nextCartSnapshot: CartContainer | null = null;
-      commitCart((prev) => {
-        const next = removeCartItem(prev, lineId);
-        nextCartSnapshot = next;
-        return next;
-      });
-      if (revalidation && nextCartSnapshot) {
-        const updatedSnapshot: CartContainer = nextCartSnapshot;
-        if (updatedSnapshot.items.length === 0) {
-          setRevalidation(null);
-        } else {
-          setRevalidation(revalidateCart(updatedSnapshot, restaurant, items));
-        }
+      const next = removeCartItem(cart, lineId);
+      setCheckoutReadyNotice(null);
+      if (next.restaurantId) {
+        saveCart(next);
+      }
+      setCart(next);
+      if (revalidation) {
+        setRevalidation(
+          next.items.length === 0 ? null : revalidateCart(next, restaurant, items)
+        );
       }
     },
-    [commitCart, items, restaurant, revalidation]
+    [cart, items, restaurant, revalidation]
   );
 
   const handleClearCart = useCallback(() => {
@@ -454,17 +464,15 @@ export function CustomerMenuPage() {
 
   const handleAcceptPrices = useCallback(() => {
     if (!revalidation) return;
-    let nextCartSnapshot: CartContainer | null = null;
-    commitCart((prev) => {
-      const next = applyRevalidatedPrices(prev, revalidation);
-      nextCartSnapshot = next;
-      return next;
-    });
-    if (nextCartSnapshot) {
-      setRevalidation(revalidateCart(nextCartSnapshot, restaurant, items));
+    const next = applyRevalidatedPrices(cart, revalidation);
+    setCheckoutReadyNotice(null);
+    if (next.restaurantId) {
+      saveCart(next);
     }
+    setCart(next);
+    setRevalidation(revalidateCart(next, restaurant, items));
     flashQuickFeedback('Updated prices accepted');
-  }, [commitCart, flashQuickFeedback, items, restaurant, revalidation]);
+  }, [cart, flashQuickFeedback, items, restaurant, revalidation]);
 
   const handleEditLine = useCallback(
     (line: CartLineItem) => {
@@ -926,19 +934,6 @@ export function CustomerMenuPage() {
         </button>
       </div>
 
-      {/* Item Options Bottom Sheet */}
-      {modalItem && (
-        <ItemOptionsModal
-          item={modalItem}
-          editingLine={editingLine}
-          onClose={() => {
-            setModalItem(null);
-            setEditingLine(null);
-          }}
-          onSubmit={handleModalSubmit}
-        />
-      )}
-
       {/* Cart Drawer */}
       <CartDrawer
         open={cartOpen}
@@ -958,6 +953,7 @@ export function CustomerMenuPage() {
         revalidationError={revalidationError}
         revalidation={revalidation}
         checkoutReadyNotice={checkoutReadyNotice}
+        suppressEscape={Boolean(modalItem)}
         onClose={() => setCartOpen(false)}
         onRecheck={() => void runLiveRevalidation(cart)}
         onAcceptPrices={handleAcceptPrices}
@@ -967,6 +963,19 @@ export function CustomerMenuPage() {
         onClearCart={handleClearCart}
         onProceedToCheckout={() => void handleProceedToCheckout()}
       />
+
+      {/* Item Options Bottom Sheet (rendered after CartDrawer + z-[60] so Edit opens on top) */}
+      {modalItem && (
+        <ItemOptionsModal
+          item={modalItem}
+          editingLine={editingLine}
+          onClose={() => {
+            setModalItem(null);
+            setEditingLine(null);
+          }}
+          onSubmit={handleModalSubmit}
+        />
+      )}
     </div>
   );
 }
