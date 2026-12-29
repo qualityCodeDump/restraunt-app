@@ -1,18 +1,14 @@
 rules_version = '2';
 
 // =============================================================================
-// Milestone M1 Security Rules — Data Model & Public Read Foundation
+// Milestone M2 Security Rules — Roles, Claims & Own-Doc User Read
 // Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §1.1, §2.8
 //
-// Changes from M0:
-// - Temporary `healthcheck/{docId}` rule REMOVED (now denied by default-deny).
-// - Line 8 stale reference updated from `rules.md` to `docs/rules.md`.
-// - Public read allowed ONLY for active/deactivated restaurant records and
-//   active restaurants' visible categories/menuItems.
-// - All writes and all reads of orders, customers, and users remain DENIED
-//   in M1 (opened progressively in M2/M4/M6/M8/M10).
-// - Helper functions prepare custom-claim RBAC + immediate users/{uid}.active
-//   deactivation check for M2.
+// Changes from M1:
+// - `users/{uid}` now allows own-doc `get` only (`isSignedIn() && request.auth.uid == uid`)
+//   so authenticated (including deactivated) users can read their own `active` flag.
+// - `users/{uid}` `list` and all writes remain DENIED (self-create deferred to M4).
+// - All other collections, rules, and helpers are unchanged from M1.
 // =============================================================================
 
 service cloud.firestore {
@@ -156,11 +152,14 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Global user profiles (STRICTLY DENIED in M1 — opened in M2/M4)
+    // Global user profiles (own-doc `get` opened in M2; `list` & writes denied)
     // Stores `active: boolean` checked by isActiveUser() for instant revocation.
+    // Note: Intentionally omits isActiveUser() so a deactivated user can still
+    // read their own profile doc to detect `active == false` in the client.
     // -------------------------------------------------------------------------
     match /users/{uid} {
-      allow read, write: if false;
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list, write: if false;
     }
   }
 }

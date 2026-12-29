@@ -169,25 +169,27 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 ## 4. Milestones & completion criteria
 
 ### M0 — Firebase project + AI Studio scaffold
-- [ ] Firebase provisioned via AI Studio (Spark, no billing).
-- [ ] Firestore created; Auth providers enabled (Google, email/password).
-- [ ] Hosting configured; SPA boots at Hosting URL.
-- [ ] Routes scaffolded: `/`, `/customer/:slug`, `/restaurant`, `/admin`.
-- [ ] A test write from the client reaches Firestore.
+- [x] Firebase provisioned via AI Studio (Spark, no billing).
+- [x] Firestore created; Auth providers enabled (Google, email/password).
+- [x] Hosting configured; SPA boots at Hosting URL.
+- [x] Routes scaffolded: `/`, `/customer/:slug`, `/restaurant`, `/admin`.
+- [x] A test write from the client reaches Firestore.
 - **Done when:** app loads at Hosting URL, Google sign-in succeeds, and a test document is written and read back.
 
 ### M1 — Data model + Security Rules foundation
-- [ ] Collections match Section 2.3.
-- [ ] Deny-by-default Security Rules deployed; allow rules for public menu read.
-- [ ] Local seed script creates one restaurant, categories, menu items.
-- [ ] Isolation tests: cross-tenant read and write blocked.
+- [x] Collections match Section 2.3.
+- [x] Deny-by-default Security Rules deployed; allow rules for public menu read.
+- [x] Local seed script creates one restaurant, categories, menu items.
+- [x] Isolation tests: cross-tenant read and write blocked.
 - **Done when:** seed data renders on `/customer/:slug`, and a second tenant cannot read the first tenant’s orders.
+> **Progress (2026-12-28):** Verified complete — composite index (`restaurants`: `slug` ASC, `status` ASC) enabled, `scripts/seed-m1.mjs` ran twice idempotently (Tenant A `demo-restaurant`, Tenant B `other-restaurant`, hidden/sold-out items, orders/customer, `user-seed-inactive`), `scripts/verify-isolation-m1.mjs` passed 10/10, and browser checks passed on `https://gen-lang-client-0751534156.web.app`.
 
 ### M2 — Roles, custom claims, guard routing
 - [ ] Local admin script sets claims for one owner, one staff, one admin, one customer.
 - [ ] Client reads claims and routes each role to its interface.
 - [ ] Deactivated user refused at rules level.
 - **Done when:** each role lands on the correct route and a deactivated user sees refusal.
+> **Progress (2026-12-28):** Implementation complete and M2 `firestore.rules` (own-doc `get` only on `users/{uid}`) deployed via `DeployRules`. Pending owner execution of `scripts/set-claims-m2.mjs` (`roles/firebaseauth.admin`) and browser verification (`TC-M2-08`–`TC-M2-16`).
 
 ### M3 — Customer browsing + cart
 - [ ] Menu loads by slug without login; shows open/closed state and branding.

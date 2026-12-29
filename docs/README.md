@@ -2,16 +2,16 @@
 
 Consolidated single-page React + Vite web application backed by **Firebase Spark** (Cloud Firestore + Firebase Authentication + Firebase Hosting). Governed by `docs/rules.md` and `docs/workflows.md`.
 
-## Current Milestone: M1 — Data Model, Security Rules & Public Menu Read
+## Current Milestone: M2 — Roles, Custom Claims & Guard Routing *(Pending Owner Claims & Browser Run)*
 
 - Provisioned Firebase project: `gen-lang-client-0751534156`
 - Named Firestore database: `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`
-- Routes: `/` (overview + slug lookup), `/customer/:slug` (public menu read), `/restaurant` (placeholder), `/admin` (placeholder)
+- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public menu read), `/signin` (email/password + Google + claims inspector), `/restaurant` (guarded for active `owner`/`staff` with `restaurantId`), `/admin` (guarded strictly for active `admin`)
 - Sync architecture: **30-second polling** (no `onSnapshot` listeners used)
-- Security rules: Temporary M0 `healthcheck` rule has been **removed**; `firestore.rules` enforces default-deny with public read only for active/deactivated restaurant records and visible menus of active restaurants. All writes and all reads of `orders`, `customers`, and `users` are denied in M1.
-- Milestone specifications & test cases: `docs/M0.md`, `docs/M1.md`
+- Security rules: Temporary M0 `healthcheck` rule remains **removed**; `firestore.rules` permits public read of active/deactivated restaurants and visible menus of active restaurants, plus own-doc `get` only on `users/{uid}` (M2). `users/{uid}` `list`, all writes, and all reads of `orders`/`customers` remain denied.
+- Milestone specifications & test cases: `docs/M0.md`, `docs/M1.md` *(verified complete 2026-12-28)*, `docs/M2.md` *(implemented; local claims & browser verification pending)*
 
-No cart, checkout, order placement, Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M1.
+No cart, checkout, order placement, Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M2.
 
 ---
 
@@ -26,6 +26,7 @@ All project Markdown files live under `docs/`:
 | `docs/workflows.md` | Full MVP workflows, state machine, permissions, and decisions |
 | `docs/M0.md` | Milestone M0 specifications, CI/CD contract, and verified test list |
 | `docs/M1.md` | Milestone M1 data model, security rules, composite index, seed strategy, and test list |
+| `docs/M2.md` | Milestone M2 custom claims, guard decision matrix, claims script guide, and test list |
 | `docs/test-cases.md` | Persistent regression test-case registry across all milestones |
 
 ---
@@ -92,13 +93,29 @@ This seeds two tenants into `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-
 
 ### 3. Verify isolation rules (`scripts/verify-isolation-m1.mjs`)
 
-After seeding and creating the composite index:
+For fresh environments or after reseeding (verified 10/10 on 2026-12-28):
 
 ```bash
 node scripts/verify-isolation-m1.mjs
 ```
 
 Runs 10 unauthenticated REST checks confirming public reads succeed (`200`), while hidden categories/items, `orders`, `customers`, `users`, removed `healthcheck`, and unauthenticated writes are all denied (`403`).
+
+---
+
+## M2 Local Setup: Custom Claims Script & Browser Verification
+
+1. **Create a separate Auth Admin service account** in Google Cloud Console for `gen-lang-client-0751534156` (do **not** reuse `github-hosting-deploy` or the M1 `roles/datastore.user` service account):
+   - Role: **`roles/firebaseauth.admin`** (*Firebase Authentication Admin*).
+   - Download its JSON key **outside the repository** (never commit it).
+2. **Create test users** in **Firebase Console → Authentication → Users** (Email/Password for owner, staff, admin, deactivated, and missing-tenant owner). For the customer Google test user, sign in once via `/signin` with Google.
+3. **Prepare local claims JSON** outside the repository by copying `scripts/claims-m2.sample.json` and replacing placeholder emails with your test users (seeded `demo-restaurant` ID is **`tenant-a`**).
+4. **Run the zero-dependency claims script** (idempotent; verifies via `accounts:lookup` read-back):
+   ```bash
+   export GOOGLE_APPLICATION_CREDENTIALS="/absolute/path/to/local-auth-admin-key.json"
+   node scripts/set-claims-m2.mjs /absolute/path/to/claims-m2.json
+   ```
+5. **Browser verification:** Open `/signin`, test each role against `/`, `/customer/demo-restaurant`, `/restaurant`, and `/admin` per `docs/M2.md`, and use **Refresh token** after updating any claims.
 
 ---
 
@@ -140,11 +157,15 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 | `firebase-applet-config.json` | Web SDK Firebase configuration (project + named database ID) |
 | `firebase.json` / `.firebaserc` | Firebase Hosting SPA rewrite, rules & indexes mapping, CLI project ID |
 | `firebase-blueprint.json` | M1 domain schema blueprint matching `docs/rules.md` §2.3 |
-| `firestore.rules` | M1 security rules (default-deny, public menu read, M2 RBAC helpers) |
+| `firestore.rules` | M2 security rules (default-deny, public menu read, own-doc `get` on `users/{uid}`, RBAC helpers) |
 | `firestore.indexes.json` | Composite index (`restaurants`: `slug` ASC, `status` ASC) |
 | `eslint.config.mjs` | ESLint flat config for `firestore.rules` security linting |
 | `scripts/seed-m1.mjs` | Zero-dependency local idempotent Firestore seed script |
 | `scripts/verify-isolation-m1.mjs` | Unauthenticated REST isolation verification script |
+| `scripts/set-claims-m2.mjs` | Zero-dependency local Identity Toolkit custom-claims script |
+| `scripts/claims-m2.sample.json` | Sample JSON template for M2 custom claims (uses `tenant-a`) |
 | `src/lib/models.ts` | Shared enums and TypeScript models |
 | `src/lib/hours.ts` | IST opening hours & 3-minute offline auto-pause evaluator |
 | `src/lib/firestore.ts` | Bounded public read queries by slug (no `onSnapshot`) |
+| `src/lib/roles.ts` | Role parsing, safe `?next=` sanitizer, and guard decision helper |
+| `src/hooks/useAuth.ts` | Shared auth context reading ID token claims and own `users/{uid}.active` flag |

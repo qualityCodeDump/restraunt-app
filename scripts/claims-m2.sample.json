@@ -1,0 +1,34 @@
+{
+  "_comment": "Copy this file outside the repo (do NOT commit real emails). Replace placeholder emails with the Firebase Auth accounts created in Firebase Console → Authentication → Users. Tenant ID 'tenant-a' matches demo-restaurant seeded by scripts/seed-m1.mjs.",
+  "users": [
+    {
+      "email": "owner-demo@example.com",
+      "role": "owner",
+      "restaurantId": "tenant-a"
+    },
+    {
+      "email": "staff-demo@example.com",
+      "role": "staff",
+      "restaurantId": "tenant-a"
+    },
+    {
+      "email": "admin-demo@example.com",
+      "role": "admin"
+    },
+    {
+      "email": "deactivated-demo@example.com",
+      "role": "staff",
+      "restaurantId": "tenant-a",
+      "deactivated": true
+    },
+    {
+      "email": "owner-notenant-demo@example.com",
+      "role": "owner",
+      "allowMissingRestaurantId": true
+    },
+    {
+      "email": "customer-google-demo@example.com",
+      "role": "customer"
+    }
+  ]
+}
