@@ -222,7 +222,7 @@ export function evaluateRestaurantAvailability(
     canOrder: true,
     state: 'open',
     headline: 'Open now',
-    detail: 'Accepting online orders (checkout arrives in Milestone M4).',
+    detail: 'Accepting online orders for delivery and takeaway.',
     todayHoursLabel,
   };
 }

@@ -1,14 +1,20 @@
 rules_version = '2';
 
 // =============================================================================
-// Milestone M2 Security Rules — Roles, Claims & Own-Doc User Read
-// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §1.1, §2.8
+// Milestone M4 Security Rules — Checkout, Customer Profiles & Pending Order Create
+// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §1.1, §1.3, §2.8
 //
-// Changes from M1:
-// - `users/{uid}` now allows own-doc `get` only (`isSignedIn() && request.auth.uid == uid`)
-//   so authenticated (including deactivated) users can read their own `active` flag.
-// - `users/{uid}` `list` and all writes remain DENIED (self-create deferred to M4).
-// - All other collections, rules, and helpers are unchanged from M1.
+// Changes from M2:
+// - `orders/{orderId}`: customer own-doc `get` (`existing().customerId == request.auth.uid`)
+//   + validated `create` (`status == 'pending'`, deterministic `orderId == requestId`,
+//   max 10 line items with full per-item validation & subtotal sum check).
+//   `list`, `update`, and `delete` remain DENIED for customers in M4.
+// - `customers/{uid}`: own-doc `get`, `create`, and `update` per active restaurant
+//   (allowed keys only, `savedAddresses.size() <= 10`). `list` and `delete` DENIED.
+// - `users/{uid}`: split `allow create` / `allow update` for own safe profile fields only;
+//   forbids setting or altering `role`, `restaurantId`, `active`, or `uid`.
+//   `allow get` remains accessible even when deactivated so client detects revocation.
+// - All public menu/restaurant rules and helpers unchanged from M2.
 // =============================================================================
 
 service cloud.firestore {
@@ -33,6 +39,10 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function incoming() {
+      return request.resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -41,8 +51,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.role == role;
     }
 
+    function approxEqual(a, b) {
+      return (a - b) < 0.01 && (b - a) < 0.01;
+    }
+
     // Active user gate: checks both JWT custom claim `deactivated` and
     // immediate Firestore revocation field `users/{uid}.active == false`.
+    // Missing `users/{uid}` doc or missing `active` field is treated as active.
     function isActiveUser() {
       return isSignedIn()
         && (!('deactivated' in request.auth.token) || request.auth.token.deactivated != true)
@@ -78,12 +93,141 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // M4 Order & Address Validation Helpers (Spark cap: 10 line items)
+    // -------------------------------------------------------------------------
+    function isValidAddress(addr) {
+      let addrKeys = ['label', 'flatOrHouse', 'street', 'landmark', 'lat', 'lng'];
+      return addr is map
+        && addr.keys().hasOnly(addrKeys)
+        && addr.keys().hasAll(['flatOrHouse', 'street', 'lat', 'lng'])
+        && addr.flatOrHouse is string && addr.flatOrHouse.size() >= 1 && addr.flatOrHouse.size() <= 200
+        && addr.street is string && addr.street.size() >= 1 && addr.street.size() <= 200
+        && (!('label' in addr) || addr.label == null || (addr.label is string && addr.label.size() <= 60))
+        && (!('landmark' in addr) || addr.landmark == null || (addr.landmark is string && addr.landmark.size() <= 200))
+        && addr.lat is number && addr.lat >= -90 && addr.lat <= 90
+        && addr.lng is number && addr.lng >= -180 && addr.lng <= 180;
+    }
+
+    function isValidOrderItem(item) {
+      let itemKeys = ['itemId', 'name', 'sizeLabel', 'addons', 'unitPrice', 'quantity', 'note', 'lineTotal'];
+      return item is map
+        && item.keys().hasOnly(itemKeys)
+        && item.keys().hasAll(itemKeys)
+        && item.itemId is string && item.itemId.size() >= 1 && item.itemId.size() <= 128
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 200
+        && (item.sizeLabel == null || (item.sizeLabel is string && item.sizeLabel.size() <= 100))
+        && item.addons is list && item.addons.size() <= 20
+        && item.unitPrice is number && item.unitPrice >= 0
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 20
+        && item.note is string && item.note.size() <= 200
+        && item.lineTotal is number && item.lineTotal >= 0
+        && approxEqual(item.lineTotal, item.unitPrice * item.quantity);
+    }
+
+    function areAllOrderItemsValid(items) {
+      return items.size() >= 1
+        && items.size() <= 10
+        && isValidOrderItem(items[0])
+        && (items.size() < 2 || isValidOrderItem(items[1]))
+        && (items.size() < 3 || isValidOrderItem(items[2]))
+        && (items.size() < 4 || isValidOrderItem(items[3]))
+        && (items.size() < 5 || isValidOrderItem(items[4]))
+        && (items.size() < 6 || isValidOrderItem(items[5]))
+        && (items.size() < 7 || isValidOrderItem(items[6]))
+        && (items.size() < 8 || isValidOrderItem(items[7]))
+        && (items.size() < 9 || isValidOrderItem(items[8]))
+        && (items.size() < 10 || isValidOrderItem(items[9]));
+    }
+
+    function sumOrderLineTotals(items) {
+      return items[0].lineTotal
+        + (items.size() >= 2 ? items[1].lineTotal : 0)
+        + (items.size() >= 3 ? items[2].lineTotal : 0)
+        + (items.size() >= 4 ? items[3].lineTotal : 0)
+        + (items.size() >= 5 ? items[4].lineTotal : 0)
+        + (items.size() >= 6 ? items[5].lineTotal : 0)
+        + (items.size() >= 7 ? items[6].lineTotal : 0)
+        + (items.size() >= 8 ? items[7].lineTotal : 0)
+        + (items.size() >= 9 ? items[8].lineTotal : 0)
+        + (items.size() >= 10 ? items[9].lineTotal : 0);
+    }
+
+    function isValidPendingOrderCreate(restaurantId, orderId) {
+      let rest = get(/databases/$(database)/documents/restaurants/$(restaurantId)).data;
+      let data = incoming();
+      let allowedKeys = [
+        'requestId', 'customerId', 'customerName', 'customerPhone', 'type', 'address',
+        'items', 'subtotal', 'deliveryFee', 'total', 'status', 'paymentStatus',
+        'expiresAt', 'extendedOnce', 'statusHistory', 'createdAt', 'updatedAt', 'updatedBy'
+      ];
+      return isActiveUser()
+        && rest.status == 'active'
+        && rest.isOpen == true
+        && data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(allowedKeys)
+        && data.requestId is string && data.requestId == orderId
+        && data.customerId == request.auth.uid
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 20
+        && data.type in ['delivery', 'takeaway']
+        && (
+          (data.type == 'takeaway'
+            && rest.supportsTakeaway == true
+            && data.address == null
+            && data.deliveryFee == 0)
+          ||
+          (data.type == 'delivery'
+            && rest.supportsDelivery == true
+            && isValidAddress(data.address)
+            && approxEqual(data.deliveryFee, rest.deliveryFee))
+        )
+        && data.items is list
+        && areAllOrderItemsValid(data.items)
+        && data.subtotal is number && data.subtotal >= 0
+        && approxEqual(sumOrderLineTotals(data.items), data.subtotal)
+        && data.deliveryFee is number && data.deliveryFee >= 0
+        && data.total is number && data.total >= 0
+        && approxEqual(data.subtotal + data.deliveryFee, data.total)
+        && data.status == 'pending'
+        && data.paymentStatus == 'due'
+        && data.extendedOnce == false
+        && data.statusHistory is list && data.statusHistory.size() == 1
+        && data.statusHistory[0] is map
+        && data.statusHistory[0].from == null
+        && data.statusHistory[0].to == 'pending'
+        && data.statusHistory[0].updatedBy == request.auth.uid
+        && data.statusHistory[0].updatedAt is timestamp
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && data.updatedBy == request.auth.uid
+        && data.expiresAt is timestamp
+        && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(15, 'm');
+    }
+
+    function isValidUserProfileFields(data) {
+      let allowedKeys = ['uid', 'name', 'phone', 'email', 'active'];
+      return data.keys().hasOnly(allowedKeys)
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200));
+    }
+
+    function isValidCustomerProfileFields(data) {
+      let allowedKeys = ['uid', 'name', 'phone', 'savedAddresses', 'lastOrderId'];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(['uid'])
+        && data.uid == request.auth.uid
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('savedAddresses' in data) || (data.savedAddresses is list && data.savedAddresses.size() <= 10))
+        && (!('lastOrderId' in data) || data.lastOrderId == null || (data.lastOrderId is string && data.lastOrderId.size() <= 128));
+    }
+
+    // -------------------------------------------------------------------------
     // Restaurants (tenant root)
     // -------------------------------------------------------------------------
     match /restaurants/{restaurantId} {
-      // Public read allowed for active and deactivated restaurants (so deactivated
-      // links render a neutral "not taking orders" screen). Draft `setup` records
-      // remain hidden from the public.
       allow get: if isValidId(restaurantId) && (
         isPublicRestaurantStatus(existing().status)
         || isOwnerOf(restaurantId)
@@ -91,11 +235,9 @@ service cloud.firestore {
         || isAdmin()
       );
 
-      // List queries must filter `status in ['active', 'deactivated']`
-      // (requires composite index: slug ASC, status ASC for slug lookup).
       allow list: if isPublicRestaurantStatus(existing().status) || isAdmin();
 
-      // Writes locked in M1 (enabled in M8/M9/M10).
+      // Writes locked until M8/M9/M10.
       allow create, update, delete: if false;
 
       // -----------------------------------------------------------------------
@@ -137,29 +279,71 @@ service cloud.firestore {
       }
 
       // -----------------------------------------------------------------------
-      // Orders subcollection (STRICTLY DENIED in M1 — opened in M4/M5/M6/M7)
+      // Orders subcollection (M4: customer own-doc get + validated pending create)
+      // Order document ID MUST equal `requestId` for Spark-safe idempotency.
+      // `list`, `update`, and `delete` remain DENIED for customers in M4.
       // -----------------------------------------------------------------------
       match /orders/{orderId} {
-        allow read, write: if false;
+        allow get: if isValidId(restaurantId) && isValidId(orderId)
+          && isActiveUser()
+          && existing().customerId == request.auth.uid;
+
+        allow create: if isValidId(restaurantId) && isValidId(orderId)
+          && isValidPendingOrderCreate(restaurantId, orderId);
+
+        allow list, update, delete: if false;
       }
 
       // -----------------------------------------------------------------------
-      // Per-tenant customers subcollection (STRICTLY DENIED in M1 — M4)
+      // Per-tenant customers subcollection (M4: own-doc profile & saved addresses)
+      // Separate per restaurant per docs/workflows.md D14.
       // -----------------------------------------------------------------------
       match /customers/{uid} {
-        allow read, write: if false;
+        allow get: if isValidId(restaurantId) && isValidId(uid)
+          && isActiveUser()
+          && request.auth.uid == uid;
+
+        allow create: if isValidId(restaurantId) && isValidId(uid)
+          && isActiveUser()
+          && isRestaurantActive(restaurantId)
+          && request.auth.uid == uid
+          && isValidCustomerProfileFields(incoming());
+
+        allow update: if isValidId(restaurantId) && isValidId(uid)
+          && isActiveUser()
+          && isRestaurantActive(restaurantId)
+          && request.auth.uid == uid
+          && isValidCustomerProfileFields(incoming())
+          && incoming().uid == existing().uid;
+
+        allow list, delete: if false;
       }
     }
 
     // -------------------------------------------------------------------------
-    // Global user profiles (own-doc `get` opened in M2; `list` & writes denied)
-    // Stores `active: boolean` checked by isActiveUser() for instant revocation.
-    // Note: Intentionally omits isActiveUser() so a deactivated user can still
-    // read their own profile doc to detect `active == false` in the client.
+    // Global user profiles (M2 own-doc get; M4 privilege-safe self create/update)
+    // `role`, `restaurantId`, `active`, and `uid` CANNOT be set/changed by client.
+    // Note: `get` intentionally omits isActiveUser() so deactivated users can
+    // still read their own `active == false` flag.
     // -------------------------------------------------------------------------
     match /users/{uid} {
       allow get: if isSignedIn() && request.auth.uid == uid;
-      allow list, write: if false;
+
+      allow create: if isActiveUser()
+        && request.auth.uid == uid
+        && !('role' in incoming())
+        && !('restaurantId' in incoming())
+        && (!('active' in incoming()) || incoming().active == true)
+        && incoming().uid == request.auth.uid
+        && isValidUserProfileFields(incoming());
+
+      allow update: if isActiveUser()
+        && request.auth.uid == uid
+        && incoming().uid == existing().uid
+        && !incoming().diff(existing()).affectedKeys().hasAny(['role', 'restaurantId', 'active', 'uid'])
+        && isValidUserProfileFields(incoming());
+
+      allow list, delete: if false;
     }
   }
 }

@@ -7,26 +7,38 @@ import {
   getDocsFromServer,
   limit,
   query,
+  setDoc,
+  updateDoc,
   where,
   type DocumentData,
   type DocumentSnapshot,
   type QueryDocumentSnapshot,
   type Timestamp,
 } from 'firebase/firestore';
+import type { PendingOrderWritePayload } from './checkout';
 import { db } from './firebase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import {
   COLLECTION_PATHS,
+  OrderStatus,
+  OrderType,
+  PaymentStatus,
   RestaurantStatus,
   type CategoryDoc,
+  type DeliveryAddress,
   type MenuItemAddon,
   type MenuItemDoc,
   type MenuItemSize,
   type OpeningHoursMap,
+  type OrderDoc,
+  type OrderItemSnapshot,
+  type OrderStatusHistoryEntry,
   type PublicMenuPayload,
   type RestaurantBranding,
   type RestaurantDoc,
   type RestaurantLocation,
+  type TenantCustomerDoc,
+  type UserProfileDoc,
 } from './models';
 
 // Bounded query limits per docs/rules.md §1.6 (no unbounded collection scans)
@@ -214,4 +226,187 @@ export async function getPublicMenu(restaurant: RestaurantDoc): Promise<PublicMe
 
   const items = await getVisibleMenuItems(restaurant.id);
   return { restaurant, categories, items };
+}
+
+function mapOrderDoc(snap: DocumentSnapshot<DocumentData>): OrderDoc {
+  const data = snap.data() ?? {};
+  return {
+    id: snap.id,
+    requestId: String(data.requestId ?? snap.id),
+    customerId: String(data.customerId ?? ''),
+    customerName: String(data.customerName ?? ''),
+    customerPhone: String(data.customerPhone ?? ''),
+    type:
+      data.type === OrderType.DELIVERY ? OrderType.DELIVERY : OrderType.TAKEAWAY,
+    address: (data.address ?? null) as DeliveryAddress | null,
+    items: Array.isArray(data.items) ? (data.items as OrderItemSnapshot[]) : [],
+    subtotal: Number(data.subtotal ?? 0),
+    deliveryFee: Number(data.deliveryFee ?? 0),
+    total: Number(data.total ?? 0),
+    status: Object.values(OrderStatus).includes(data.status as OrderStatus)
+      ? (data.status as OrderStatus)
+      : OrderStatus.PENDING,
+    paymentStatus: Object.values(PaymentStatus).includes(data.paymentStatus as PaymentStatus)
+      ? (data.paymentStatus as PaymentStatus)
+      : PaymentStatus.DUE,
+    expiresAt: data.expiresAt as Timestamp,
+    extendedOnce: Boolean(data.extendedOnce ?? false),
+    statusHistory: Array.isArray(data.statusHistory)
+      ? (data.statusHistory as OrderStatusHistoryEntry[])
+      : [],
+    createdAt: data.createdAt as Timestamp,
+    updatedAt: data.updatedAt as Timestamp,
+    updatedBy: String(data.updatedBy ?? ''),
+  };
+}
+
+/**
+ * Reads a single order by deterministic ID (`requestId`) directly from the server.
+ * Used for idempotent retry verification and the M4 confirmation screen.
+ */
+export async function getCustomerOrderById(
+  restaurantId: string,
+  orderId: string
+): Promise<OrderDoc | null> {
+  if (!restaurantId.trim() || !orderId.trim()) return null;
+  const path = `${COLLECTION_PATHS.orders(restaurantId)}/${orderId}`;
+  try {
+    const snap = await getDocFromServer(doc(db, COLLECTION_PATHS.orders(restaurantId), orderId));
+    if (!snap.exists()) return null;
+    return mapOrderDoc(snap);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Creates a pending order at deterministic path `restaurants/{restaurantId}/orders/{requestId}`.
+ * Uses `setDoc` (NEVER `addDoc`) so retries/double taps collide on the same ID and cannot duplicate.
+ */
+export async function createPendingOrderDoc(
+  restaurantId: string,
+  orderId: string,
+  payload: PendingOrderWritePayload
+): Promise<void> {
+  await setDoc(doc(db, COLLECTION_PATHS.orders(restaurantId), orderId), payload);
+}
+
+/**
+ * Reads an order directly from the server without wrapping the error, so idempotency
+ * retry logic can inspect exact Firebase error codes (`permission-denied`, `unauthenticated`, `unavailable`).
+ */
+export async function getCustomerOrderByIdForRetry(
+  restaurantId: string,
+  orderId: string
+): Promise<OrderDoc | null> {
+  if (!restaurantId.trim() || !orderId.trim()) return null;
+  const snap = await getDocFromServer(doc(db, COLLECTION_PATHS.orders(restaurantId), orderId));
+  if (!snap.exists()) return null;
+  return mapOrderDoc(snap);
+}
+
+export async function getTenantCustomerProfile(
+  restaurantId: string,
+  uid: string
+): Promise<TenantCustomerDoc | null> {
+  if (!restaurantId.trim() || !uid.trim()) return null;
+  const path = `${COLLECTION_PATHS.customers(restaurantId)}/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, COLLECTION_PATHS.customers(restaurantId), uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      uid: String(data.uid ?? snap.id),
+      name: typeof data.name === 'string' ? data.name : '',
+      phone: typeof data.phone === 'string' ? data.phone : '',
+      savedAddresses: Array.isArray(data.savedAddresses)
+        ? (data.savedAddresses as DeliveryAddress[])
+        : [],
+      lastOrderId: typeof data.lastOrderId === 'string' ? data.lastOrderId : null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Creates or updates `restaurants/{restaurantId}/customers/{uid}` using ONLY allowed rule keys.
+ */
+export async function upsertTenantCustomerProfile(
+  restaurantId: string,
+  profile: {
+    uid: string;
+    name: string;
+    phone: string;
+    savedAddresses: DeliveryAddress[];
+    lastOrderId: string | null;
+  }
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.customers(restaurantId)}/${profile.uid}`;
+  const docPayload = {
+    uid: profile.uid,
+    name: profile.name.trim().slice(0, 120),
+    phone: profile.phone.trim().slice(0, 20),
+    savedAddresses: profile.savedAddresses.slice(0, 10),
+    lastOrderId: profile.lastOrderId ? profile.lastOrderId.slice(0, 128) : null,
+  };
+  try {
+    await setDoc(doc(db, COLLECTION_PATHS.customers(restaurantId), profile.uid), docPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function getOwnUserProfile(uid: string): Promise<UserProfileDoc | null> {
+  if (!uid.trim()) return null;
+  const path = `${COLLECTION_PATHS.users}/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, COLLECTION_PATHS.users, uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      uid: String(data.uid ?? snap.id),
+      name: typeof data.name === 'string' ? data.name : '',
+      phone: typeof data.phone === 'string' ? data.phone : '',
+      email: typeof data.email === 'string' ? data.email : '',
+      active: data.active !== false,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Privilege-safe write to `users/{uid}`:
+ * - On create: writes `['uid', 'name', 'phone', 'email', 'active: true']` (no `role`/`restaurantId`).
+ * - On update: updates ONLY `['name', 'phone', 'email']` so `active` and `uid` stay untouched.
+ */
+export async function upsertOwnUserProfile(profile: {
+  uid: string;
+  name: string;
+  phone: string;
+  email: string;
+}): Promise<void> {
+  const path = `${COLLECTION_PATHS.users}/${profile.uid}`;
+  const ref = doc(db, COLLECTION_PATHS.users, profile.uid);
+  const safeFields = {
+    name: profile.name.trim().slice(0, 120),
+    phone: profile.phone.trim().slice(0, 20),
+    email: profile.email.trim().slice(0, 200),
+  };
+
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        uid: profile.uid,
+        ...safeFields,
+        active: true,
+      });
+    } else {
+      await updateDoc(ref, safeFields);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }

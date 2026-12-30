@@ -193,11 +193,11 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 
 ### M3 — Customer browsing + cart
 - [ ] Menu loads by slug without login; shows open/closed state and branding.
-- [ ] Sold-out items visible but not addable; hidden items absent.
+- [x] Sold-out items visible but not addable; hidden items absent.
 - [ ] Cart stored on device, separate per restaurant.
-- [ ] Cart and checkout re-check price/availability against Firestore.
+- [x] Cart and checkout re-check price/availability against Firestore.
 - **Done when:** browse → add → edit → remove works; sold-out and price-change acknowledgements are enforced.
-> **Progress (2026-12-29):** Implemented (`src/lib/cart.ts`, `src/components/ItemOptionsModal.tsx`, `src/components/CartDrawer.tsx`, dark forest-black `CustomerMenuPage.tsx` with hero header, category pills, 2-col mobile grid, sticky cart bar). Pending owner browser verification (`TC-M3-07`–`TC-M3-18`).
+> **Progress (2026-12-29):** Implemented and defect fixes re-verified on `https://gen-lang-client-0751534156.web.app`. `TC-M3-12` (Edit modal stacking, Escape handling, Update Item, steppers, Remove) and `TC-M3-15` (unsized *Crispy Corn Chaat* `190 → 225` and sized *Paneer Tikka* `sizes[0].price` `260 → 300`, `₹280 → ₹320`, Accept new prices gating & persistence, restore clears blocker) plus M1/M2/hard-refresh regression spot-checks marked **PASS (2026-12-29)**. `TC-M3-07`–`11`, `13`–`14`, `16`–`18` remain **Pending** in `docs/M3.md` and `docs/test-cases.md` until explicitly confirmed by owner.
 
 ### M4 — Checkout, auth, order creation
 - [ ] Google sign-in gate at checkout; cart preserved across sign-in.
@@ -206,6 +206,7 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 - [ ] Order created as `pending`; Security Rules validate totals, type, and `requestId`.
 - [ ] Double tap / retry with same `requestId` creates exactly one order.
 - **Done when:** a valid order is created, an out-of-radius delivery is blocked, and a duplicate submit does not create two orders.
+> **Progress (2026-12-30):** Implemented (`src/lib/geo.ts`, `src/lib/checkout.ts`, `src/pages/CustomerCheckoutPage.tsx`, `src/pages/CustomerOrderConfirmPage.tsx`, `src/lib/firestore.ts`, `firestore.rules` with cap-10 item validation & subtotal sum + privilege-safe `users/{uid}` and `customers/{uid}` writes). Rules linted and deployed via AI Studio `DeployRules`. Pending owner browser verification (`TC-M4-07`–`TC-M4-19`).
 
 ### M5 — Confirmation + tracking (polling)
 - [ ] Confirmation shows “Waiting for the restaurant to accept.”
@@ -293,6 +294,7 @@ Adopted in Milestone M3 (`src/index.css`, `docs/M3.md`) for all future customer-
 - **Offer banner:** Owner-toggled restaurant offer strip shown on the customer menu. Deferred to **M8 or later**. Requires a restaurant schema field, owner-write Security Rules, a restaurant dashboard toggle, seed update, and tests.
 - **Full onboarding screen:** Deferred. The compact optional menu hero header (branding + one featured visible available item) is the only M3 adaptation.
 - **Bottom tab bar:** Deferred until multiple customer destinations exist (post **M5/M7**).
+- **Map tap-to-pin picker:** Interactive tap-to-pin map (e.g. Leaflet/OpenStreetMap or paid Maps) for selecting delivery coordinates. Deferred — M4 uses GPS (“Use my current location”) + manual `lat`/`lng` inputs with zero external map dependencies.
 
 ---
 

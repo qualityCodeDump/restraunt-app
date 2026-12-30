@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -207,6 +207,7 @@ function ProductGridCard({ item, qtyInCart, onOpenOptions, onQuickAdd }: MenuCar
 
 export function CustomerMenuPage() {
   const { slug = '' } = useParams<{ slug: string }>();
+  const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -492,8 +493,10 @@ export function CustomerMenuPage() {
     if (result.orderingBlocked || result.hasHardBlocker || result.hasPriceChange) {
       return;
     }
-    setCheckoutReadyNotice('Cart verified — checkout opens in Milestone M4');
-  }, [cart, runLiveRevalidation]);
+    const targetSlug = restaurant?.slug || slug;
+    setCartOpen(false);
+    navigate(`/customer/${targetSlug}/checkout`);
+  }, [cart, navigate, restaurant, runLiveRevalidation, slug]);
 
   const handleJumpCategory = useCallback((categoryId: string) => {
     setActiveCategoryId(categoryId);

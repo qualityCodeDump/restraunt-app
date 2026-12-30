@@ -444,7 +444,7 @@ export function CartDrawer({
           )}
           {cart.items.length > 0 && (
             <p className="text-center text-[11px] text-menu-subtle">
-              Saved on this device · Checkout opens in Milestone M4
+              Saved on this device · Cash on Delivery / Pay at pickup
             </p>
           )}
         </div>
