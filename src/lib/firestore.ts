@@ -6,14 +6,18 @@ import {
   getDocs,
   getDocsFromServer,
   limit,
+  orderBy,
   query,
+  runTransaction,
+  serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
   type DocumentData,
   type DocumentSnapshot,
   type QueryDocumentSnapshot,
-  type Timestamp,
 } from 'firebase/firestore';
 import type { PendingOrderWritePayload } from './checkout';
 import { db } from './firebase';
@@ -41,11 +45,20 @@ import {
   type UserProfileDoc,
 } from './models';
 
+import {
+  MAX_CANCEL_REASON_LENGTH,
+  ORDER_HISTORY_PAGE_SIZE,
+  sanitizeCancelReason,
+  toMillisSafe,
+} from './orderStatus';
+
 // Bounded query limits per docs/rules.md §1.6 (no unbounded collection scans)
 export const QUERY_LIMITS = {
   RESTAURANT_BY_SLUG: 1,
   CATEGORIES_PUBLIC: 50,
   MENU_ITEMS_PUBLIC: 100,
+  ORDER_HISTORY_PAGE: ORDER_HISTORY_PAGE_SIZE,
+  LATEST_ORDER: 1,
 } as const;
 
 function mapRestaurantDoc(snap: DocumentSnapshot<DocumentData>): RestaurantDoc {
@@ -303,6 +316,150 @@ export async function getCustomerOrderByIdForRetry(
   const snap = await getDocFromServer(doc(db, COLLECTION_PATHS.orders(restaurantId), orderId));
   if (!snap.exists()) return null;
   return mapOrderDoc(snap);
+}
+
+export interface CustomerOrderHistoryPage {
+  orders: OrderDoc[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Cursor-paginated own-order history for ONE restaurant (docs/workflows.md §1.4 step 5).
+ * Requires composite index `orders` (`customerId` ASC, `createdAt` DESC).
+ */
+export async function getCustomerOrderHistory(
+  restaurantId: string,
+  customerId: string,
+  cursor?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<CustomerOrderHistoryPage> {
+  if (!restaurantId.trim() || !customerId.trim()) {
+    return { orders: [], lastDoc: null, hasMore: false };
+  }
+  const path = COLLECTION_PATHS.orders(restaurantId);
+  try {
+    const constraints = [
+      where('customerId', '==', customerId),
+      orderBy('createdAt', 'desc'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(QUERY_LIMITS.ORDER_HISTORY_PAGE),
+    ];
+    const snap = await getDocsFromServer(query(collection(db, path), ...constraints));
+    const orders = snap.docs.map(mapOrderDoc);
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      orders,
+      lastDoc,
+      hasMore: snap.docs.length === QUERY_LIMITS.ORDER_HISTORY_PAGE,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Single bounded `limit(1)` query for the signed-in returning customer's latest order
+ * strip on `/customer/:slug` (docs/workflows.md §1.4 step 4).
+ */
+export async function getLatestCustomerOrder(
+  restaurantId: string,
+  customerId: string
+): Promise<OrderDoc | null> {
+  if (!restaurantId.trim() || !customerId.trim()) return null;
+  const path = COLLECTION_PATHS.orders(restaurantId);
+  try {
+    const q = query(
+      collection(db, path),
+      where('customerId', '==', customerId),
+      orderBy('createdAt', 'desc'),
+      limit(QUERY_LIMITS.LATEST_ORDER)
+    );
+    const snap = await getDocsFromServer(q);
+    if (snap.empty) return null;
+    return mapOrderDoc(snap.docs[0]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export type CancelOrderOutcome =
+  | { status: 'cancelled' }
+  | { status: 'not_found' }
+  | { status: 'not_pending'; currentStatus: OrderStatus }
+  | { status: 'expired' }
+  | { status: 'permission_denied' };
+
+/**
+ * Customer cancel-while-pending using `runTransaction` so concurrent restaurant
+ * accept/reject actions resolve first-write-wins. Updates strictly the 4 fields
+ * allowed by `firestore.rules`: `status`, `statusHistory`, `updatedAt`, `updatedBy`.
+ */
+export async function cancelPendingOrder(
+  restaurantId: string,
+  orderId: string,
+  customerId: string,
+  rawReason?: string
+): Promise<CancelOrderOutcome> {
+  const orderRef = doc(db, COLLECTION_PATHS.orders(restaurantId), orderId);
+  const cleanReason = rawReason ? sanitizeCancelReason(rawReason.slice(0, MAX_CANCEL_REASON_LENGTH)) : null;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) {
+        return { status: 'not_found' };
+      }
+
+      const data = snap.data();
+      if (String(data.customerId ?? '') !== customerId) {
+        return { status: 'permission_denied' };
+      }
+
+      const currentStatusRaw = String(data.status ?? OrderStatus.PENDING);
+      const currentStatus = Object.values(OrderStatus).includes(currentStatusRaw as OrderStatus)
+        ? (currentStatusRaw as OrderStatus)
+        : OrderStatus.PENDING;
+
+      if (currentStatus !== OrderStatus.PENDING) {
+        return { status: 'not_pending', currentStatus };
+      }
+
+      const expiresMs = toMillisSafe(data.expiresAt);
+      if (expiresMs !== null && Date.now() > expiresMs) {
+        return { status: 'expired' };
+      }
+
+      const prevHistory = Array.isArray(data.statusHistory)
+        ? (data.statusHistory as OrderStatusHistoryEntry[])
+        : [];
+
+      const historyEntry: OrderStatusHistoryEntry = {
+        from: OrderStatus.PENDING,
+        to: OrderStatus.CANCELLED,
+        updatedBy: customerId,
+        updatedAt: Timestamp.now(),
+        ...(cleanReason ? { reason: cleanReason } : {}),
+      };
+
+      tx.update(orderRef, {
+        status: OrderStatus.CANCELLED,
+        statusHistory: [...prevHistory, historyEntry],
+        updatedAt: serverTimestamp(),
+        updatedBy: customerId,
+      });
+
+      return { status: 'cancelled' };
+    });
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+    if (code === 'permission-denied' || code.includes('permission-denied')) {
+      return { status: 'permission_denied' };
+    }
+    throw error;
+  }
 }
 
 export async function getTenantCustomerProfile(

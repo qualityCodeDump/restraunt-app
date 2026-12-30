@@ -160,7 +160,7 @@ export function AppShell({ children }: AppShellProps) {
             isCustomerMenuRoute ? 'text-menu-subtle' : 'text-slate-500'
           }`}
         >
-          <p>Restaurant Ordering Platform · Milestone M4 · Firebase Spark</p>
+          <p>Restaurant Ordering Platform · Milestone M5 · Firebase Spark</p>
           <p className="font-mono tabular-nums">
             Sync model: 30s polling (no realtime listeners)
           </p>

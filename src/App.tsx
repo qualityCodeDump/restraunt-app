@@ -13,6 +13,7 @@ import { AdminPlaceholderPage } from './pages/AdminPlaceholderPage';
 import { CustomerCheckoutPage } from './pages/CustomerCheckoutPage';
 import { CustomerMenuPage } from './pages/CustomerMenuPage';
 import { CustomerOrderConfirmPage } from './pages/CustomerOrderConfirmPage';
+import { CustomerOrderHistoryPage } from './pages/CustomerOrderHistoryPage';
 import { LandingPage } from './pages/LandingPage';
 import { RestaurantPlaceholderPage } from './pages/RestaurantPlaceholderPage';
 import { SignInPage } from './pages/SignInPage';
@@ -27,6 +28,7 @@ export default function App() {
               <Route path="/" element={<LandingPage />} />
               <Route path="/customer/:slug" element={<CustomerMenuPage />} />
               <Route path="/customer/:slug/checkout" element={<CustomerCheckoutPage />} />
+              <Route path="/customer/:slug/orders" element={<CustomerOrderHistoryPage />} />
               <Route
                 path="/customer/:slug/orders/:orderId"
                 element={<CustomerOrderConfirmPage />}

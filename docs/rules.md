@@ -192,21 +192,21 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 > **Progress (2026-12-29):** Verified complete — `roles/firebaseauth.admin` key created, `scripts/set-claims-m2.mjs` ran twice idempotently, Hosting redeployed via GitHub Actions on `main`, and all M2 browser checks (`TC-M2-08`–`TC-M2-16`) plus M1 public menu regression spot-check passed on `https://gen-lang-client-0751534156.web.app`.
 
 ### M3 — Customer browsing + cart
-- [ ] Menu loads by slug without login; shows open/closed state and branding.
+- [x] Menu loads by slug without login; shows open/closed state and branding.
 - [x] Sold-out items visible but not addable; hidden items absent.
-- [ ] Cart stored on device, separate per restaurant.
+- [x] Cart stored on device, separate per restaurant.
 - [x] Cart and checkout re-check price/availability against Firestore.
 - **Done when:** browse → add → edit → remove works; sold-out and price-change acknowledgements are enforced.
-> **Progress (2026-12-29):** Implemented and defect fixes re-verified on `https://gen-lang-client-0751534156.web.app`. `TC-M3-12` (Edit modal stacking, Escape handling, Update Item, steppers, Remove) and `TC-M3-15` (unsized *Crispy Corn Chaat* `190 → 225` and sized *Paneer Tikka* `sizes[0].price` `260 → 300`, `₹280 → ₹320`, Accept new prices gating & persistence, restore clears blocker) plus M1/M2/hard-refresh regression spot-checks marked **PASS (2026-12-29)**. `TC-M3-07`–`11`, `13`–`14`, `16`–`18` remain **Pending** in `docs/M3.md` and `docs/test-cases.md` until explicitly confirmed by owner.
+> **Progress (2026-12-30):** Complete — all M3 automated and manual test cases (`TC-M3-01`–`TC-M3-18`) verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M4 — Checkout, auth, order creation
-- [ ] Google sign-in gate at checkout; cart preserved across sign-in.
-- [ ] First-time phone entry; delivery/takeaway limited to restaurant capability.
-- [ ] Address picker + client-side Haversine radius check.
-- [ ] Order created as `pending`; Security Rules validate totals, type, and `requestId`.
-- [ ] Double tap / retry with same `requestId` creates exactly one order.
+- [x] Google sign-in gate at checkout; cart preserved across sign-in.
+- [x] First-time phone entry; delivery/takeaway limited to restaurant capability.
+- [x] Address picker + client-side Haversine radius check.
+- [x] Order created as `pending`; Security Rules validate totals, type, and `requestId`.
+- [x] Double tap / retry with same `requestId` creates exactly one order.
 - **Done when:** a valid order is created, an out-of-radius delivery is blocked, and a duplicate submit does not create two orders.
-> **Progress (2026-12-30):** Implemented (`src/lib/geo.ts`, `src/lib/checkout.ts`, `src/pages/CustomerCheckoutPage.tsx`, `src/pages/CustomerOrderConfirmPage.tsx`, `src/lib/firestore.ts`, `firestore.rules` with cap-10 item validation & subtotal sum + privilege-safe `users/{uid}` and `customers/{uid}` writes). Rules linted and deployed via AI Studio `DeployRules`. Pending owner browser verification (`TC-M4-07`–`TC-M4-19`).
+> **Progress (2026-12-30):** Complete — all M4 automated and manual test cases (`TC-M4-01`–`TC-M4-19`), Firestore Console checks, Rules Playground privilege-escalation denials, and M1/M2/hard-refresh regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M5 — Confirmation + tracking (polling)
 - [ ] Confirmation shows “Waiting for the restaurant to accept.”
@@ -214,6 +214,7 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 - [ ] Cancel available only while pending.
 - [ ] Rejected/expired/cancelled shows reason and call button.
 - **Done when:** a restaurant status change is reflected on the customer page within one poll cycle; cancel and call button behave correctly.
+> **Progress (2026-12-30):** Implemented (`docs/M5.md`) — 30s polling (`getDocFromServer`, paused when hidden/offline, refetch on visibility/online), lazy `Expired`, inline cancel-while-pending with optional reason (`runTransaction` + strict rules), `/customer/:slug/orders` paginated history (`limit(10)`), signed-in latest-order strip (`limit(1)`), and `orders (customerId ASC, createdAt DESC)` composite index definition. Pending manual browser verification (`TC-M5-07`–`TC-M5-16`).
 
 ### M6 — Restaurant dashboard + accept/reject
 - [ ] Pending orders at top with countdown.

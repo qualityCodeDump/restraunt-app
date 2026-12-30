@@ -4,15 +4,18 @@ import {
   AlertCircle,
   ArrowLeft,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   Phone,
   Plus,
+  ReceiptText,
   ShoppingBag,
   UtensilsCrossed,
 } from 'lucide-react';
 import { CartDrawer } from '../components/CartDrawer';
 import { ItemOptionsModal } from '../components/ItemOptionsModal';
+import { useAuth } from '../hooks/useAuth';
 import {
   addOrMergeCartItem,
   applyRevalidatedPrices,
@@ -31,6 +34,7 @@ import {
   type CartRevalidationResult,
 } from '../lib/cart';
 import {
+  getLatestCustomerOrder,
   getPublicMenu,
   getRestaurantById,
   getRestaurantBySlug,
@@ -46,8 +50,15 @@ import {
   type CategoryDoc,
   type MenuItemAddon,
   type MenuItemDoc,
+  type OrderDoc,
   type RestaurantDoc,
 } from '../lib/models';
+import {
+  computeEffectiveOrderStatus,
+  formatShortOrderRef,
+  getOrderStatusBadgeClasses,
+  getOrderStatusLabel,
+} from '../lib/orderStatus';
 
 const inrFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -208,6 +219,7 @@ function ProductGridCard({ item, qtyInCart, onOpenOptions, onQuickAdd }: MenuCar
 export function CustomerMenuPage() {
   const { slug = '' } = useParams<{ slug: string }>();
   const navigate = useNavigate();
+  const { user, authReady } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -215,6 +227,7 @@ export function CustomerMenuPage() {
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [items, setItems] = useState<MenuItemDoc[]>([]);
   const [hoursOpen, setHoursOpen] = useState(false);
+  const [latestOrder, setLatestOrder] = useState<OrderDoc | null>(null);
 
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
   const [cart, setCart] = useState<CartContainer>(() => createEmptyCart('', slug));
@@ -284,6 +297,35 @@ export function CustomerMenuPage() {
       active = false;
     };
   }, [slug]);
+
+  // Bounded limit(1) latest-order status strip query — ONLY when signed in
+  useEffect(() => {
+    let active = true;
+    if (!authReady || !user || !restaurant || restaurant.status !== RestaurantStatus.ACTIVE) {
+      setLatestOrder(null);
+      return;
+    }
+
+    async function loadLatest() {
+      try {
+        const latest = await getLatestCustomerOrder(restaurant!.id, user!.uid);
+        if (!active) return;
+        if (latest && latest.customerId === user!.uid) {
+          setLatestOrder(latest);
+        } else {
+          setLatestOrder(null);
+        }
+      } catch {
+        // Silently omit strip if composite index isn't built yet or read fails
+        if (active) setLatestOrder(null);
+      }
+    }
+
+    void loadLatest();
+    return () => {
+      active = false;
+    };
+  }, [authReady, restaurant, user]);
 
   useEffect(() => {
     return () => {
@@ -647,8 +689,43 @@ export function CustomerMenuPage() {
     .filter(Boolean)
     .join(' · ');
 
+  const latestOrderEffectiveStatus = latestOrder
+    ? computeEffectiveOrderStatus(latestOrder, Date.now())
+    : null;
+
   return (
     <div className="space-y-6">
+      {/* Returning signed-in customer latest-order strip (bounded limit(1), links to M4 route) */}
+      {user && latestOrder && latestOrderEffectiveStatus && (
+        <Link
+          to={`/customer/${restaurant.slug}/orders/${latestOrder.id}`}
+          className="group flex items-center justify-between gap-3 rounded-2xl border border-menu-lime/35 bg-menu-panel px-4 py-3 transition-colors hover:border-menu-lime/70"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${getOrderStatusBadgeClasses(
+                latestOrderEffectiveStatus
+              )}`}
+            >
+              {getOrderStatusLabel(latestOrderEffectiveStatus)}
+            </span>
+            <span className="font-mono text-menu-subtle">
+              #{formatShortOrderRef(latestOrder.id)}
+            </span>
+            <span className="truncate font-medium text-menu-text">
+              Latest order · {formatInr(latestOrder.total)}
+            </span>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-menu-lime">
+            View
+            <ChevronRight
+              className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
+          </span>
+        </Link>
+      )}
+
       {/* Compact menu hero header (pure UI, no schema change, does not delay load) */}
       <section className="overflow-hidden rounded-3xl border border-menu-border bg-menu-panel">
         {restaurant.branding?.bannerUrl && (
@@ -704,6 +781,13 @@ export function CustomerMenuPage() {
                     FSSAI {restaurant.fssaiNumber}
                   </span>
                 )}
+                <Link
+                  to={`/customer/${restaurant.slug}/orders`}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-menu-border bg-menu-card px-3.5 py-1.5 text-xs font-medium text-menu-text transition-all duration-100 hover:border-menu-lime/60 active:scale-[0.97] whitespace-nowrap shrink-0"
+                >
+                  <ReceiptText className="h-3.5 w-3.5 text-menu-lime" aria-hidden="true" />
+                  My orders
+                </Link>
               </div>
             </div>
 
