@@ -17,10 +17,12 @@ const NAV_ITEMS = [
 export function AppShell({ children }: AppShellProps) {
   const location = useLocation();
   const { user, authReady, authBusy, claims, signOut, refreshToken } = useAuth();
-  const isCustomerMenuRoute = location.pathname.startsWith('/customer/');
+  const isCustomerMenuRoute =
+    location.pathname.startsWith('/customer/') || location.pathname.startsWith('/restaurant');
 
   const isNavActive = (to: string) => {
     if (to === '/') return location.pathname === '/' || location.pathname.startsWith('/customer');
+    if (to === '/restaurant') return location.pathname.startsWith('/restaurant');
     return location.pathname === to;
   };
 
@@ -160,7 +162,7 @@ export function AppShell({ children }: AppShellProps) {
             isCustomerMenuRoute ? 'text-menu-subtle' : 'text-slate-500'
           }`}
         >
-          <p>Restaurant Ordering Platform · Milestone M5 · Firebase Spark</p>
+          <p>Restaurant Ordering Platform · Milestone M6 · Firebase Spark</p>
           <p className="font-mono tabular-nums">
             Sync model: 30s polling (no realtime listeners)
           </p>

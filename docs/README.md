@@ -2,16 +2,16 @@
 
 Consolidated single-page React + Vite web application backed by **Firebase Spark** (Cloud Firestore + Firebase Authentication + Firebase Hosting). Governed by `docs/rules.md` and `docs/workflows.md`.
 
-## Current Milestone: M5 — Confirmation, 30s Polling, Cancel & Order History *(Pending Browser Verification)*
+## Current Milestone: M6 — Restaurant Dashboard, Accept/Reject, Fulfilment & Presence *(Pending Browser Verification)*
 
 - Provisioned Firebase project: `gen-lang-client-0751534156`
 - Named Firestore database: `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`
-- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public dark menu + device-local cart + signed-in latest-order strip), `/customer/:slug/checkout` (checkout + Google sign-in gate), `/customer/:slug/orders` (paginated per-tenant order history), `/customer/:slug/orders/:orderId` (tracking + 30s polling + cancel while pending), `/signin` (email/password + Google + claims inspector), `/restaurant` (guarded for active `owner`/`staff` with `restaurantId`), `/admin` (guarded strictly for active `admin`)
+- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public dark menu + cart + signed-in latest-order strip), `/customer/:slug/checkout`, `/customer/:slug/orders`, `/customer/:slug/orders/:orderId`, `/signin`, `/restaurant` (dark owner/staff dashboard), `/restaurant/history` (paginated order history), `/admin`
 - Sync architecture: **30-second polling** (no `onSnapshot` listeners used)
-- Security rules: `firestore.rules` permits public menu read, own-doc `get`/safe profile write on `users/{uid}` and `customers/{uid}`, validated pending `orders` `create` (cap 10), own-doc `orders` `get`, bounded own-orders `list` (`limit <= 20`), and customer cancel-while-pending `update` (`status`, `statusHistory`, `updatedAt`, `updatedBy`).
-- Milestone specifications & test cases: `docs/M0.md`, `docs/M1.md` *(2026-12-28)*, `docs/M2.md` *(2026-12-29)*, `docs/M3.md` *(2026-12-30)*, `docs/M4.md` *(2026-12-30)*, `docs/M5.md` *(implemented; browser verification pending)*
+- Security rules: `firestore.rules` permits public menu read, safe profiles, validated pending order create, customer own-order `list` (`limit <= 20`) & optional-reason cancel, restaurant member `orders` `get`/`list` (`limit <= 50`) & exhaustive transitions (required reason on reject, staff pending cancel, and post-acceptance cancel), and restaurant member `['isOpen', 'deviceLastSeenAt']` updates on `restaurants/{id}`.
+- Milestone specifications & test cases: `docs/M0.md`–`docs/M5.md` *(Complete)*, `docs/M6.md` *(implemented; browser verification pending)*
 
-No Cloud Functions, Cloud Storage, FCM, or billing-required features exist in M5.
+No Cloud Functions, Cloud Storage, FCM, external audio files, or billing-required features exist in M6.
 
 ---
 
@@ -30,6 +30,7 @@ All project Markdown files live under `docs/`:
 | `docs/M3.md` | Milestone M3 cart contract, revalidation rules, dark UI baseline, deferred backlog, and test list |
 | `docs/M4.md` | Milestone M4 checkout, idempotency, cap-10 rules validation, and test list |
 | `docs/M5.md` | Milestone M5 30s polling, lazy expiry, cancel while pending, order history, and composite index fallback |
+| `docs/M6.md` | Milestone M6 consolidated restaurant dashboard, Web Audio alerts, fulfilment/payment, presence heartbeat & index fallback |
 | `docs/test-cases.md` | Persistent regression test-case registry across all milestones |
 
 ---
@@ -152,6 +153,27 @@ firebase deploy --only firestore:indexes
 
 ---
 
+## M6 Local Setup: Composite Index (`orders`: `status` ASC, `createdAt` DESC) & Heartbeat Caveat
+
+Required for `/restaurant` active order queues and status-filtered `/restaurant/history` queries. Defined in `firestore.indexes.json` alongside both existing indexes.
+
+**Option A — Firebase CLI (local):**
+```bash
+firebase deploy --only firestore:indexes
+```
+
+**Option B — 1-minute manual Firebase Console fallback:**
+1. Open Firebase Console → **Build → Firestore Database** and select database **`ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`**.
+2. Go to **Indexes → Composite → Add index**.
+3. Collection ID: **`orders`**.
+4. Field 1: **`status`** (`Ascending`).
+5. Field 2: **`createdAt`** (`Descending`).
+6. Query scope: **Collection** → **Create** (wait ~1–2 minutes until **Enabled**).
+
+**Heartbeat-pause caveat:** The dashboard sends `deviceLastSeenAt` every ~60 seconds only while the tab is **visible and online**. If the tab stays hidden or offline for **>3 minutes**, auto-pause (`paused_offline`) kicks in and blocks new customer orders (existing pending/active orders remain actionable). Keep `/restaurant` visible on an always-on tablet or second screen during service.
+
+---
+
 ## CI/CD — GitHub Actions → Firebase Hosting
 
 ```
@@ -190,8 +212,8 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 | `firebase-applet-config.json` | Web SDK Firebase configuration (project + named database ID) |
 | `firebase.json` / `.firebaserc` | Firebase Hosting SPA rewrite, rules & indexes mapping, CLI project ID |
 | `firebase-blueprint.json` | M1 domain schema blueprint matching `docs/rules.md` §2.3 |
-| `firestore.rules` | M5 security rules (public menu read, safe profiles, validated order create, bounded own-orders `list`, cancel-while-pending `update`) |
-| `firestore.indexes.json` | Composite indexes (`restaurants`: `slug` ASC, `status` ASC; `orders`: `customerId` ASC, `createdAt` DESC) |
+| `firestore.rules` | M6 security rules (public menu read, safe profiles, customer order create/list/cancel, restaurant member order transitions + `isOpen`/`deviceLastSeenAt`) |
+| `firestore.indexes.json` | Composite indexes (`restaurants`: `slug, status`; `orders`: `customerId, createdAt`; `orders`: `status, createdAt`) |
 | `eslint.config.mjs` | ESLint flat config for `firestore.rules` security linting |
 | `scripts/seed-m1.mjs` | Zero-dependency local idempotent Firestore seed script |
 | `scripts/verify-isolation-m1.mjs` | Unauthenticated REST isolation verification script |
@@ -200,7 +222,9 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 | `src/lib/models.ts` | Shared enums and TypeScript models |
 | `src/lib/hours.ts` | IST opening hours & 3-minute offline auto-pause evaluator |
 | `src/lib/orderStatus.ts` | Pure M5 lazy expiry, countdown, status labels, and cancel-reason helpers |
-| `src/lib/firestore.ts` | Bounded Firestore reads, idempotent create, transactional cancel & cursor-paginated history |
+| `src/lib/restaurantOrders.ts` | Pure M6 restaurant transition matrix, queue grouping/sorting, and history filters |
+| `src/lib/alertSound.ts` | Zero-asset Web Audio API repeating chime synthesizer for incoming orders |
+| `src/lib/firestore.ts` | Bounded Firestore reads, idempotent create, transactional customer/staff transitions & presence updates |
 | `src/lib/cart.ts` | Versioned device-local cart storage, merge/math helpers, and `revalidateCart` |
 | `src/lib/roles.ts` | Role parsing, safe `?next=` sanitizer, and guard decision helper |
 | `src/hooks/useAuth.ts` | Shared auth context reading ID token claims and own `users/{uid}.active` flag |

@@ -209,29 +209,29 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 > **Progress (2026-12-30):** Complete — all M4 automated and manual test cases (`TC-M4-01`–`TC-M4-19`), Firestore Console checks, Rules Playground privilege-escalation denials, and M1/M2/hard-refresh regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M5 — Confirmation + tracking (polling)
-- [ ] Confirmation shows “Waiting for the restaurant to accept.”
-- [ ] Status page polls every 30s; refetch on reconnect.
-- [ ] Cancel available only while pending.
-- [ ] Rejected/expired/cancelled shows reason and call button.
+- [x] Confirmation shows “Waiting for the restaurant to accept.”
+- [x] Status page polls every 30s; refetch on reconnect.
+- [x] Cancel available only while pending.
+- [x] Rejected/expired/cancelled shows reason and call button.
 - **Done when:** a restaurant status change is reflected on the customer page within one poll cycle; cancel and call button behave correctly.
-> **Progress (2026-12-30):** Implemented (`docs/M5.md`) — 30s polling (`getDocFromServer`, paused when hidden/offline, refetch on visibility/online), lazy `Expired`, inline cancel-while-pending with optional reason (`runTransaction` + strict rules), `/customer/:slug/orders` paginated history (`limit(10)`), signed-in latest-order strip (`limit(1)`), and `orders (customerId ASC, createdAt DESC)` composite index definition. Pending manual browser verification (`TC-M5-07`–`TC-M5-16`).
+> **Progress (2026-12-30):** Complete — `orders (customerId ASC, createdAt DESC)` composite index Enabled, Hosting redeployed on `main`, and all M5 automated and manual checks (`TC-M5-01`–`TC-M5-16`), Rules Playground denials/caps, Console sanity checks, and M1–M4 regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
-### M6 — Restaurant dashboard + accept/reject
+### M6 — Restaurant dashboard + accept/reject + fulfilment/payment + availability/auto-pause *(consolidated from original M6, M7, M9)*
 - [ ] Pending orders at top with countdown.
 - [ ] New order alert with sound after user interaction.
-- [ ] Accept / Reject (reason) actions.
+- [ ] Accept / Reject (reason) actions; staff `pending → cancelled` requires reason.
 - [ ] Concurrent actions: first write wins; loser sees current state.
 - [ ] Accept refused after `expiresAt`.
-- **Done when:** two dashboard sessions simulate concurrent actions correctly, and an expired order cannot be accepted.
-
-### M7 — Fulfilment + payment
 - [ ] Delivery: `accepted → out_for_delivery → completed`.
 - [ ] Takeaway: `accepted → ready → completed`.
 - [ ] Cash `collected` / `not_collected` recorded at completion.
 - [ ] Cancel after acceptance requires a reason.
-- **Done when:** both order types complete end-to-end, payment status updates, and a post-acceptance cancel is recorded with reason.
+- [ ] Online switch (owner/staff) + `deviceLastSeenAt` heartbeat (~60s; auto-pause at ~3 min hidden/offline).
+- [ ] Dashboard explains the pause reason; pause blocks new orders only; accepted/pending remain actionable.
+- **Done when:** two dashboard sessions handle concurrent actions correctly, expired orders cannot be accepted, both order types complete with cash status, and simulated offline device triggers pause while pending orders stay actionable.
+> **Progress (2026-12-30):** Implemented (`docs/M6.md`) — dark dashboard & history, Web Audio chime, `runTransaction` transitions, heartbeat/online switch (`['isOpen', 'deviceLastSeenAt']` only), and `orders (status ASC, createdAt DESC)` index definition. Pending manual browser verification (`TC-M6-08`–`TC-M6-18`).
 
-### M8 — Menu management
+### M7 — Menu management *(original M8)*
 - [ ] Category CRUD (create, rename, reorder, hide).
 - [ ] Item CRUD with static image URL.
 - [ ] One-tap sold-out toggle.
@@ -239,26 +239,24 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 - [ ] Staff blocked from price edits by rules.
 - **Done when:** owner edits menu, staff is blocked, and placed orders retain the original item data.
 
-### M9 — Availability + auto-pause
-- [ ] Online switch (owner/staff).
-- [ ] Opening-hours enforcement (IST, supports past-midnight).
-- [ ] `deviceLastSeenAt` tracking; auto-pause at ~3 minutes.
-- [ ] Dashboard explains the pause reason.
-- [ ] Pause blocks new orders only; accepted orders continue; pending orders stay actionable.
-- **Done when:** simulated offline device triggers pause; new orders blocked; pending orders unaffected.
+### M8 — Item unavailable flow *(`docs/workflows.md` §2.5 — deferred from M6)*
+- [ ] **Item unavailable** on Pending extends `expiresAt` by 10 minutes (`extendedOnce: true`, once per order).
+- [ ] Record outcome: `replace`, `remove`, `cancel`, or `could not reach` (preserving original order snapshot and audit entry).
+- [ ] Prompt staff to mark unavailable item sold out (reusing M7 `menuItems.soldOut` toggle).
+- **Done when:** all four outcomes work with full audit trail and single-use deadline extension enforced by Security Rules.
 
-### M10 — Admin onboarding + support
+### M9 — Admin onboarding + support *(original M10)*
 - [ ] Admin creates restaurant record (status `setup`), branding, settings, menu.
 - [ ] Admin activates/deactivates restaurants.
 - [ ] Admin cannot read customer data without an explicit logged action (demo-level note in UI).
 - **Done when:** a full onboarding from `setup` to `active` runs, and deactivation blocks new orders.
 
-### M11 — Edge cases + failure handling
+### M10 — Edge cases + failure handling *(original M11)*
 - [ ] Double tap, network retry, session expiry, sold-out mid-checkout, price change confirmation, ordering turned off mid-checkout.
 - [ ] Offline restaurant shows warning; actions not queued.
 - **Done when:** every row in Section 6 of the workflows document has been exercised at least once.
 
-### M12 — Demo verification (zero-cost sign-off)
+### M11 — Demo verification *(original M12 — zero-cost sign-off)*
 - [ ] Firebase usage dashboard checked; Spark quotas healthy.
 - [ ] No billing account attached; no paid features in code.
 - [ ] README with setup and seed steps.
@@ -282,7 +280,7 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 
 ## 5.1 Customer-facing design-system baseline
 
-Adopted in Milestone M3 (`src/index.css`, `docs/M3.md`) for all future customer-facing milestones (M4, M5, etc.) without violating Section 1 scope walls:
+Adopted in Milestone M3 (`src/index.css`, `docs/M3.md`) and shared by the restaurant dashboard & history routes (`/restaurant`, `/restaurant/history` as of Milestone M6) for unified low-glare readability across customer and kitchen surfaces:
 - **Palette:** Deep charcoal/forest-black surfaces (`#111612` canvas, `#18201A` panels, `#202A23` elevated cards, `#2A362E` hairline borders), lime-green primary accent (`#8CE070` / hover `#9AE67E`) with dark `#111612` text, crisp white/light-gray typography (`#F5F7F5` / `#B7C2BA` / `#87968B`).
 - **Shapes & currency:** Soft rounded corners (`16px–24px`), pill CTAs/chips (`rounded-full`), tabular numerals, INR `₹` (`en-IN`) formatting only.
 - **Responsiveness:** Local UI interactions respond in `<100ms` via optimistic/local state, CSS transitions, and `touch-action: manipulation`; async Firestore checks show non-blocking inline verifying states.

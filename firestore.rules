@@ -1,20 +1,26 @@
 rules_version = '2';
 
 // =============================================================================
-// Milestone M5 Security Rules — Tracking, Cancel While Pending & Order History
-// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §1.4, §4
+// Milestone M6 Security Rules — Restaurant Dashboard, Accept/Reject, Fulfilment & Presence
+// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §2.1–§2.6, §2.8, §4
 //
-// Changes from M4:
+// Changes from M5:
+// - `restaurants/{restaurantId}`: `allow update` for active owner/staff (`isRestaurantMember`)
+//   strictly restricted to `['isOpen', 'deviceLastSeenAt']` (`isOpen is bool`,
+//   `deviceLastSeenAt == request.time`). No `updatedAt` field added.
 // - `orders/{orderId}`:
-//   - `allow list`: active customer's own orders only (`existing().customerId == request.auth.uid`)
-//     with mandatory query limit cap (`request.query.limit <= 20`). Requires composite index
-//     `orders` (`customerId` ASC, `createdAt` DESC).
-//   - `allow update`: customer cancel-while-pending only (`pending` -> `cancelled`,
-//     `request.time <= existing().expiresAt`, strict `affectedKeys` allowlist
-//     `['status', 'statusHistory', 'updatedAt', 'updatedBy']`, appended `statusHistory` entry
-//     with optional `reason <= 200`, `updatedBy == request.auth.uid`, `updatedAt == request.time`).
+//   - `allow get`: customer own-doc OR `isRestaurantMember(restaurantId)`.
+//   - `allow list`: customer own-orders (`limit <= 20`) OR `isRestaurantMember(restaurantId)`
+//     (`limit <= 50`).
+//   - `allow update`: customer own pending cancel (`isValidCustomerCancelUpdate`, optional reason)
+//     OR `isValidRestaurantOrderUpdate(restaurantId)` (exhaustive transitions, `request.time <=
+//     expiresAt` on `pending -> accepted`, required reason `1..200` on `pending -> rejected`,
+//     `pending -> cancelled` for staff, and post-acceptance `-> cancelled`, plus `paymentStatus`
+//     `collected`/`not_collected` on completion).
 //   - `allow delete` remains DENIED.
-// - No other paths (`restaurants`, `categories`, `menuItems`, `customers`, `users`) changed.
+// - `isActiveUser()` stays enforced inside `isOwnerOf`/`isStaffOf` so deactivated staff/owners
+//   are denied at rule level. `admin` remains excluded from restaurant order mutations.
+// - `categories`, `menuItems`, `customers`, and `users` are unchanged from M5.
 // =============================================================================
 
 service cloud.firestore {
@@ -81,6 +87,10 @@ service cloud.firestore {
       return isActiveUser()
         && hasRole('staff')
         && request.auth.token.restaurantId == restaurantId;
+    }
+
+    function isRestaurantMember(restaurantId) {
+      return isOwnerOf(restaurantId) || isStaffOf(restaurantId);
     }
 
     function isRestaurantActive(restaurantId) {
@@ -239,6 +249,95 @@ service cloud.firestore {
         && isValidCancelHistoryEntry(next.statusHistory[prev.statusHistory.size()]);
     }
 
+    // M6 restaurant order transition helpers (explicit, exhaustive transitions;
+    // rejects mutations to totals, items, address, customerId, requestId, expiresAt, etc.)
+    function isValidTransitionHistoryEntry(entry, expectedFrom, expectedTo, requireReason) {
+      let entryKeys = ['from', 'to', 'updatedBy', 'updatedAt', 'reason'];
+      return entry is map
+        && entry.keys().hasOnly(entryKeys)
+        && entry.keys().hasAll(
+          requireReason
+            ? ['from', 'to', 'updatedBy', 'updatedAt', 'reason']
+            : ['from', 'to', 'updatedBy', 'updatedAt']
+        )
+        && entry.from == expectedFrom
+        && entry.to == expectedTo
+        && entry.updatedBy == request.auth.uid
+        && entry.updatedAt is timestamp
+        && (
+          requireReason
+            ? (entry.reason is string && entry.reason.size() >= 1 && entry.reason.size() <= 200)
+            : (!('reason' in entry) || (entry.reason is string && entry.reason.size() <= 200))
+        );
+    }
+
+    function isValidStatusHistoryAppend(prev, next, expectedFrom, expectedTo, requireReason) {
+      return prev.statusHistory is list
+        && prev.statusHistory.size() >= 1
+        && next.statusHistory is list
+        && next.statusHistory.size() == prev.statusHistory.size() + 1
+        && next.statusHistory[0] == prev.statusHistory[0]
+        && isValidTransitionHistoryEntry(
+          next.statusHistory[prev.statusHistory.size()],
+          expectedFrom,
+          expectedTo,
+          requireReason
+        );
+    }
+
+    function isValidRestaurantOrderUpdate(restaurantId) {
+      let prev = existing();
+      let next = incoming();
+      let baseKeys = ['status', 'statusHistory', 'updatedAt', 'updatedBy'];
+      let payKeys = ['status', 'paymentStatus', 'statusHistory', 'updatedAt', 'updatedBy'];
+      let changed = next.diff(prev).affectedKeys();
+      return isRestaurantMember(restaurantId)
+        && next.updatedBy == request.auth.uid
+        && next.updatedAt == request.time
+        && (
+          // pending -> accepted (strictly before expiry)
+          (prev.status == 'pending' && next.status == 'accepted'
+            && request.time <= prev.expiresAt
+            && changed.hasOnly(baseKeys)
+            && isValidStatusHistoryAppend(prev, next, 'pending', 'accepted', false))
+          ||
+          // pending -> rejected (reason required 1..200)
+          (prev.status == 'pending' && next.status == 'rejected'
+            && changed.hasOnly(baseKeys)
+            && isValidStatusHistoryAppend(prev, next, 'pending', 'rejected', true))
+          ||
+          // staff pending -> cancelled (reason required 1..200)
+          (prev.status == 'pending' && next.status == 'cancelled'
+            && changed.hasOnly(baseKeys)
+            && isValidStatusHistoryAppend(prev, next, 'pending', 'cancelled', true))
+          ||
+          // accepted -> ready (takeaway only)
+          (prev.status == 'accepted' && prev.type == 'takeaway' && next.status == 'ready'
+            && changed.hasOnly(baseKeys)
+            && isValidStatusHistoryAppend(prev, next, 'accepted', 'ready', false))
+          ||
+          // accepted -> out_for_delivery (delivery only)
+          (prev.status == 'accepted' && prev.type == 'delivery' && next.status == 'out_for_delivery'
+            && changed.hasOnly(baseKeys)
+            && isValidStatusHistoryAppend(prev, next, 'accepted', 'out_for_delivery', false))
+          ||
+          // ready (takeaway) or out_for_delivery (delivery) -> completed with payment outcome
+          (((prev.status == 'ready' && prev.type == 'takeaway')
+              || (prev.status == 'out_for_delivery' && prev.type == 'delivery'))
+            && next.status == 'completed'
+            && next.paymentStatus in ['collected', 'not_collected']
+            && changed.hasOnly(payKeys)
+            && isValidStatusHistoryAppend(prev, next, prev.status, 'completed', false))
+          ||
+          // accepted / ready / out_for_delivery -> cancelled (reason required 1..200; optional paymentStatus)
+          (prev.status in ['accepted', 'ready', 'out_for_delivery']
+            && next.status == 'cancelled'
+            && changed.hasOnly(payKeys)
+            && (!('paymentStatus' in changed) || next.paymentStatus in ['collected', 'not_collected'])
+            && isValidStatusHistoryAppend(prev, next, prev.status, 'cancelled', true))
+        );
+    }
+
     function isValidUserProfileFields(data) {
       let allowedKeys = ['uid', 'name', 'phone', 'email', 'active'];
       return data.keys().hasOnly(allowedKeys)
@@ -271,8 +370,15 @@ service cloud.firestore {
 
       allow list: if isPublicRestaurantStatus(existing().status) || isAdmin();
 
-      // Writes locked until M8/M9/M10.
-      allow create, update, delete: if false;
+      // M6: owner/staff may toggle `isOpen` and send `deviceLastSeenAt == request.time` heartbeat only.
+      // No `updatedAt` field exists on restaurants; other fields remain locked until M7/M9.
+      allow create, delete: if false;
+      allow update: if isValidId(restaurantId)
+        && isRestaurantMember(restaurantId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isOpen', 'deviceLastSeenAt'])
+        && (!('isOpen' in incoming().diff(existing()).affectedKeys()) || incoming().isOpen is bool)
+        && (!('deviceLastSeenAt' in incoming().diff(existing()).affectedKeys())
+            || incoming().deviceLastSeenAt == request.time);
 
       // -----------------------------------------------------------------------
       // Categories subcollection (public read of non-hidden categories only)
@@ -314,26 +420,30 @@ service cloud.firestore {
 
       // -----------------------------------------------------------------------
       // Orders subcollection (M4: own-doc get + pending create;
-      // M5: bounded own-orders list + cancel-while-pending update)
+      // M5: customer bounded own-orders list + optional-reason pending cancel;
+      // M6: restaurant member get/list (<=50) + exhaustive transition updates)
       // Order document ID MUST equal `requestId` for Spark-safe idempotency.
       // `delete` remains DENIED.
       // -----------------------------------------------------------------------
       match /orders/{orderId} {
         allow get: if isValidId(restaurantId) && isValidId(orderId)
-          && isActiveUser()
-          && existing().customerId == request.auth.uid;
+          && (
+            (isActiveUser() && existing().customerId == request.auth.uid)
+            || isRestaurantMember(restaurantId)
+          );
 
         allow create: if isValidId(restaurantId) && isValidId(orderId)
           && isValidPendingOrderCreate(restaurantId, orderId);
 
         allow list: if isValidId(restaurantId)
-          && isActiveUser()
-          && existing().customerId == request.auth.uid
           && request.query.limit != null
-          && request.query.limit <= 20;
+          && (
+            (isActiveUser() && existing().customerId == request.auth.uid && request.query.limit <= 20)
+            || (isRestaurantMember(restaurantId) && request.query.limit <= 50)
+          );
 
         allow update: if isValidId(restaurantId) && isValidId(orderId)
-          && isValidCustomerCancelUpdate();
+          && (isValidCustomerCancelUpdate() || isValidRestaurantOrderUpdate(restaurantId));
 
         allow delete: if false;
       }

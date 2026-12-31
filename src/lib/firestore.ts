@@ -51,6 +51,13 @@ import {
   sanitizeCancelReason,
   toMillisSafe,
 } from './orderStatus';
+import {
+  RESTAURANT_ACTIVE_LIMIT,
+  RESTAURANT_HISTORY_PAGE_SIZE,
+  evaluateRestaurantTransition,
+  sanitizeStaffReason,
+  type RestaurantHistoryFilter,
+} from './restaurantOrders';
 
 // Bounded query limits per docs/rules.md §1.6 (no unbounded collection scans)
 export const QUERY_LIMITS = {
@@ -59,6 +66,8 @@ export const QUERY_LIMITS = {
   MENU_ITEMS_PUBLIC: 100,
   ORDER_HISTORY_PAGE: ORDER_HISTORY_PAGE_SIZE,
   LATEST_ORDER: 1,
+  RESTAURANT_ACTIVE_ORDERS: RESTAURANT_ACTIVE_LIMIT,
+  RESTAURANT_HISTORY_PAGE: RESTAURANT_HISTORY_PAGE_SIZE,
 } as const;
 
 function mapRestaurantDoc(snap: DocumentSnapshot<DocumentData>): RestaurantDoc {
@@ -459,6 +468,204 @@ export async function cancelPendingOrder(
       return { status: 'permission_denied' };
     }
     throw error;
+  }
+}
+
+/**
+ * M6: Reads active restaurant orders (pending, accepted, ready, out_for_delivery)
+ * directly from the server, capped at 50 (requires composite index `orders`:
+ * `status` ASC, `createdAt` DESC).
+ */
+export async function getRestaurantActiveOrders(restaurantId: string): Promise<OrderDoc[]> {
+  if (!restaurantId.trim()) return [];
+  const path = COLLECTION_PATHS.orders(restaurantId);
+  try {
+    const q = query(
+      collection(db, path),
+      where('status', 'in', [
+        OrderStatus.PENDING,
+        OrderStatus.ACCEPTED,
+        OrderStatus.READY,
+        OrderStatus.OUT_FOR_DELIVERY,
+      ]),
+      orderBy('createdAt', 'desc'),
+      limit(QUERY_LIMITS.RESTAURANT_ACTIVE_ORDERS)
+    );
+    const snap = await getDocsFromServer(q);
+    return snap.docs.map(mapOrderDoc);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface RestaurantOrderHistoryPage {
+  orders: OrderDoc[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * M6: Cursor-paginated order history for one restaurant (`limit(20)`).
+ * Note: `expired` is lazy-computed and never a Firestore filter value.
+ */
+export async function getRestaurantOrderHistory(
+  restaurantId: string,
+  filter: RestaurantHistoryFilter,
+  cursor?: QueryDocumentSnapshot<DocumentData> | null
+): Promise<RestaurantOrderHistoryPage> {
+  if (!restaurantId.trim()) {
+    return { orders: [], lastDoc: null, hasMore: false };
+  }
+  const path = COLLECTION_PATHS.orders(restaurantId);
+  try {
+    const constraints = [
+      ...(filter !== 'all' ? [where('status', '==', filter)] : []),
+      orderBy('createdAt', 'desc'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(QUERY_LIMITS.RESTAURANT_HISTORY_PAGE),
+    ];
+    const snap = await getDocsFromServer(query(collection(db, path), ...constraints));
+    const orders = snap.docs.map(mapOrderDoc);
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      orders,
+      lastDoc,
+      hasMore: snap.docs.length === QUERY_LIMITS.RESTAURANT_HISTORY_PAGE,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export type TransitionOrderOutcome =
+  | { status: 'updated'; newStatus: OrderStatus }
+  | { status: 'not_found' }
+  | { status: 'stale_state'; currentStatus: OrderStatus }
+  | { status: 'expired' }
+  | { status: 'invalid'; message: string }
+  | { status: 'permission_denied' };
+
+/**
+ * M6: First-write-wins transactional order transition for owner/staff.
+ * Independently enforced by `isValidRestaurantOrderUpdate` in `firestore.rules`.
+ */
+export async function transitionOrderStatus(
+  restaurantId: string,
+  orderId: string,
+  actorUid: string,
+  expectedFromStatus: OrderStatus,
+  targetStatus: OrderStatus,
+  options?: {
+    reason?: string;
+    paymentStatus?: PaymentStatus;
+  }
+): Promise<TransitionOrderOutcome> {
+  const orderRef = doc(db, COLLECTION_PATHS.orders(restaurantId), orderId);
+  const cleanReason = options?.reason ? sanitizeStaffReason(options.reason) : '';
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) {
+        return { status: 'not_found' };
+      }
+
+      const data = snap.data();
+      const liveStatusRaw = String(data.status ?? OrderStatus.PENDING);
+      const liveStatus = Object.values(OrderStatus).includes(liveStatusRaw as OrderStatus)
+        ? (liveStatusRaw as OrderStatus)
+        : OrderStatus.PENDING;
+
+      if (liveStatus !== expectedFromStatus) {
+        return { status: 'stale_state', currentStatus: liveStatus };
+      }
+
+      const orderType =
+        data.type === OrderType.DELIVERY ? OrderType.DELIVERY : OrderType.TAKEAWAY;
+      const check = evaluateRestaurantTransition(
+        {
+          status: liveStatus,
+          type: orderType,
+          expiresAt: data.expiresAt as Timestamp,
+        },
+        targetStatus,
+        {
+          reason: cleanReason,
+          paymentStatus: options?.paymentStatus,
+          nowMs: Date.now(),
+        }
+      );
+
+      if (!check.allowed) {
+        if (
+          liveStatus === OrderStatus.PENDING &&
+          targetStatus === OrderStatus.ACCEPTED &&
+          (check.error ?? '').toLowerCase().includes('deadline')
+        ) {
+          return { status: 'expired' };
+        }
+        return { status: 'invalid', message: check.error ?? 'Transition not allowed.' };
+      }
+
+      const prevHistory = Array.isArray(data.statusHistory)
+        ? (data.statusHistory as OrderStatusHistoryEntry[])
+        : [];
+
+      const entry: OrderStatusHistoryEntry = {
+        from: liveStatus,
+        to: targetStatus,
+        updatedBy: actorUid,
+        updatedAt: Timestamp.now(),
+        ...(cleanReason ? { reason: cleanReason } : {}),
+      };
+
+      const updatePayload: Record<string, unknown> = {
+        status: targetStatus,
+        statusHistory: [...prevHistory, entry],
+        updatedAt: serverTimestamp(),
+        updatedBy: actorUid,
+      };
+      if (options?.paymentStatus !== undefined) {
+        updatePayload.paymentStatus = options.paymentStatus;
+      }
+
+      tx.update(orderRef, updatePayload);
+      return { status: 'updated', newStatus: targetStatus };
+    });
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+    if (code === 'permission-denied' || code.includes('permission-denied')) {
+      return { status: 'permission_denied' };
+    }
+    throw error;
+  }
+}
+
+/**
+ * M6: Updates ONLY `isOpen` and/or `deviceLastSeenAt == serverTimestamp()` on
+ * `restaurants/{restaurantId}` (no `updatedAt` field exists on restaurants).
+ */
+export async function updateRestaurantAvailability(
+  restaurantId: string,
+  patch: { isOpen?: boolean; sendHeartbeat?: boolean }
+): Promise<void> {
+  const payload: Record<string, unknown> = {};
+  if (typeof patch.isOpen === 'boolean') {
+    payload.isOpen = patch.isOpen;
+  }
+  if (patch.sendHeartbeat) {
+    payload.deviceLastSeenAt = serverTimestamp();
+  }
+  if (Object.keys(payload).length === 0) return;
+
+  const path = `${COLLECTION_PATHS.restaurants}/${restaurantId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_PATHS.restaurants, restaurantId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
