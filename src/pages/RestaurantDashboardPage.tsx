@@ -19,7 +19,9 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
+import { ItemUnavailableSheet } from '../components/ItemUnavailableSheet';
 import { useAuth } from '../hooks/useAuth';
+import { hasOrderBeenModified } from '../lib/orderUnavailable';
 import {
   loadSoundMutedPreference,
   playOrderAlertChime,
@@ -108,6 +110,7 @@ export function RestaurantDashboardPage() {
   const [switchBusy, setSwitchBusy] = useState(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [inlineAction, setInlineAction] = useState<InlineActionState | null>(null);
+  const [unavailableOrderId, setUnavailableOrderId] = useState<string | null>(null);
 
   // Sound / wake-lock shift state
   const [shiftStarted, setShiftStarted] = useState(false);
@@ -699,6 +702,16 @@ export function RestaurantDashboardPage() {
             <span className="text-[11px] text-menu-muted">
               {order.type === OrderType.DELIVERY ? 'Delivery' : 'Takeaway'}
             </span>
+            {order.extendedOnce && (
+              <span className="inline-flex items-center rounded-full border border-amber-400/40 bg-amber-950/60 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                Extended (+10 min)
+              </span>
+            )}
+            {hasOrderBeenModified(order) && (
+              <span className="inline-flex items-center rounded-full border border-menu-lime/40 bg-menu-lime/10 px-2 py-0.5 text-[10px] font-semibold text-menu-lime">
+                Modified
+              </span>
+            )}
           </div>
           {order.createdAt?.toDate?.() && (
             <span className="font-mono text-[11px] text-menu-subtle">
@@ -737,18 +750,34 @@ export function RestaurantDashboardPage() {
             </button>
           )}
 
+          {order.status === OrderStatus.ACCEPTED && (
+            <button
+              type="button"
+              disabled={isBusy || !isOnline}
+              onClick={() => {
+                setInlineAction(null);
+                setUnavailableOrderId((prev) => (prev === order.id ? null : order.id));
+              }}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-950/40 px-4 text-xs font-semibold text-amber-200 hover:bg-amber-950/70 disabled:opacity-60 cursor-pointer"
+            >
+              <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              Item unavailable
+            </button>
+          )}
+
           <button
             type="button"
             disabled={isBusy || !isOnline}
-            onClick={() =>
+            onClick={() => {
+              setUnavailableOrderId(null);
               setInlineAction({
                 kind: 'cancel_active',
                 orderId: order.id,
                 fromStatus: order.status,
                 reason: '',
                 paymentOutcome: PaymentStatus.NOT_COLLECTED,
-              })
-            }
+              });
+            }}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-red-400/40 bg-red-950/35 px-4 text-xs font-semibold text-red-200 hover:bg-red-950/65 disabled:opacity-60 cursor-pointer"
           >
             <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
@@ -757,6 +786,21 @@ export function RestaurantDashboardPage() {
         </div>
 
         {renderInlineActionSheet(order)}
+
+        {order.status === OrderStatus.ACCEPTED && unavailableOrderId === order.id && user && (
+          <ItemUnavailableSheet
+            restaurantId={restaurantId}
+            order={order}
+            actorUid={user.uid}
+            isOnline={isOnline}
+            nowMs={nowMs}
+            onClose={() => setUnavailableOrderId(null)}
+            onOrderChanged={(nextNotice) => {
+              setNotice(nextNotice);
+              void fetchDashboardData({ silent: true });
+            }}
+          />
+        )}
       </article>
     );
   };
@@ -1000,6 +1044,16 @@ export function RestaurantDashboardPage() {
                           {countdown} left
                         </span>
                       )}
+                      {order.extendedOnce && (
+                        <span className="inline-flex items-center rounded-full border border-amber-400/40 bg-amber-950/60 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                          Extended (+10 min)
+                        </span>
+                      )}
+                      {hasOrderBeenModified(order) && (
+                        <span className="inline-flex items-center rounded-full border border-menu-lime/40 bg-menu-lime/10 px-2 py-0.5 text-[10px] font-semibold text-menu-lime">
+                          Modified
+                        </span>
+                      )}
                     </div>
                     {order.createdAt?.toDate?.() && (
                       <span className="font-mono text-[11px] text-menu-subtle">
@@ -1048,15 +1102,29 @@ export function RestaurantDashboardPage() {
                     <button
                       type="button"
                       disabled={isBusy || !isOnline}
-                      onClick={() =>
+                      onClick={() => {
+                        setInlineAction(null);
+                        setUnavailableOrderId((prev) => (prev === order.id ? null : order.id));
+                      }}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-950/40 px-4 text-xs font-semibold text-amber-200 hover:bg-amber-950/70 disabled:opacity-60 cursor-pointer"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      Item unavailable
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy || !isOnline}
+                      onClick={() => {
+                        setUnavailableOrderId(null);
                         setInlineAction({
                           kind: 'cancel_pending',
                           orderId: order.id,
                           fromStatus: OrderStatus.PENDING,
                           reason: '',
                           paymentOutcome: 'unchanged',
-                        })
-                      }
+                        });
+                      }}
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-menu-border bg-menu-card px-4 text-xs font-semibold text-menu-muted hover:text-menu-text disabled:opacity-60 cursor-pointer"
                     >
                       Cancel (reason required)
@@ -1064,6 +1132,21 @@ export function RestaurantDashboardPage() {
                   </div>
 
                   {renderInlineActionSheet(order)}
+
+                  {unavailableOrderId === order.id && user && (
+                    <ItemUnavailableSheet
+                      restaurantId={restaurantId}
+                      order={order}
+                      actorUid={user.uid}
+                      isOnline={isOnline}
+                      nowMs={nowMs}
+                      onClose={() => setUnavailableOrderId(null)}
+                      onOrderChanged={(nextNotice) => {
+                        setNotice(nextNotice);
+                        void fetchDashboardData({ silent: true });
+                      }}
+                    />
+                  )}
                 </article>
               );
             })}

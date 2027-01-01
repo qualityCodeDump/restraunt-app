@@ -370,3 +370,111 @@ export async function submitOrderWithIdempotency(
     };
   }
 }
+
+// -----------------------------------------------------------------------------
+// M8 Client-Side Same-Cart Duplicate Warning (docs/workflows.md §6)
+// Scoped per tenant in localStorage with a 5-minute window.
+// Limitation: same device/browser only (no cross-device check on Spark plan).
+// -----------------------------------------------------------------------------
+export const LAST_ORDER_STORAGE_PREFIX = 'op_last_order_v1:';
+export const DUPLICATE_CART_WINDOW_MS = 5 * 60 * 1000;
+
+export interface RecentOrderFingerprintRecord {
+  orderId: string;
+  fingerprint: string;
+  placedAtMs: number;
+  orderType: OrderType;
+  total?: number;
+}
+
+function getDefaultLocalStorage(): StorageLike | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function getLastOrderStorageKey(restaurantId: string): string {
+  return `${LAST_ORDER_STORAGE_PREFIX}${restaurantId}`;
+}
+
+export function computeCartFingerprint(
+  cartItems: readonly CartLineItem[],
+  orderType: OrderType
+): string {
+  const normalizedLines = cartItems
+    .map((line) => {
+      const addonKey = [...line.addons]
+        .map((a) => `${a.label.trim().toLowerCase()}:${Number(a.price).toFixed(2)}`)
+        .sort()
+        .join(',');
+      const sizeKey = (line.sizeLabel ?? '').trim().toLowerCase();
+      const noteKey = (line.note ?? '').trim().toLowerCase();
+      return `${line.itemId}|${sizeKey}|${addonKey}|${line.quantity}|${noteKey}`;
+    })
+    .sort()
+    .join('||');
+  return `${orderType}::${normalizedLines}`;
+}
+
+export function loadRecentOrderFingerprint(
+  restaurantId: string,
+  storage: StorageLike | null = getDefaultLocalStorage()
+): RecentOrderFingerprintRecord | null {
+  if (!restaurantId || !storage) return null;
+  try {
+    const raw = storage.getItem(getLastOrderStorageKey(restaurantId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RecentOrderFingerprintRecord>;
+    if (
+      typeof parsed.orderId === 'string' &&
+      parsed.orderId.length > 0 &&
+      typeof parsed.fingerprint === 'string' &&
+      parsed.fingerprint.length > 0 &&
+      typeof parsed.placedAtMs === 'number' &&
+      Number.isFinite(parsed.placedAtMs)
+    ) {
+      return {
+        orderId: parsed.orderId,
+        fingerprint: parsed.fingerprint,
+        placedAtMs: parsed.placedAtMs,
+        orderType:
+          parsed.orderType === OrderType.DELIVERY ? OrderType.DELIVERY : OrderType.TAKEAWAY,
+        ...(typeof parsed.total === 'number' ? { total: parsed.total } : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRecentOrderFingerprint(
+  restaurantId: string,
+  record: RecentOrderFingerprintRecord,
+  storage: StorageLike | null = getDefaultLocalStorage()
+): void {
+  if (!restaurantId || !storage) return;
+  try {
+    storage.setItem(getLastOrderStorageKey(restaurantId), JSON.stringify(record));
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+export function isRecentDuplicateCart(
+  record: RecentOrderFingerprintRecord | null,
+  fingerprint: string,
+  nowMs: number = Date.now(),
+  windowMs: number = DUPLICATE_CART_WINDOW_MS
+): boolean {
+  if (!record || !fingerprint) return false;
+  if (record.fingerprint !== fingerprint) return false;
+  const elapsed = nowMs - record.placedAtMs;
+  return elapsed >= 0 && elapsed <= windowMs;
+}
+

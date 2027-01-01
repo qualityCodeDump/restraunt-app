@@ -232,19 +232,20 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 > **Progress (2026-12-31):** Complete — `orders (status ASC, createdAt DESC)` composite index Enabled, Hosting redeployed via GitHub Actions on `main`, seed refreshed, and all M6 automated and manual checks (`TC-M6-01`–`TC-M6-18`), Rules Playground security matrix, Firestore Console sanity checks, and M1–M5 regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M7 — Menu management *(original M8)*
-- [ ] Category CRUD (create, rename, reorder, hide).
-- [ ] Item CRUD with static image URL.
-- [ ] One-tap sold-out toggle.
-- [ ] Delete removes from menu but keeps order history intact.
-- [ ] Staff blocked from price edits by rules.
+- [x] Category CRUD (create, rename, reorder, hide).
+- [x] Item CRUD with static image URL.
+- [x] One-tap sold-out toggle.
+- [x] Delete removes from menu but keeps order history intact.
+- [x] Staff blocked from price edits by rules.
 - **Done when:** owner edits menu, staff is blocked, and placed orders retain the original item data.
-> **Progress (2027-01-01):** Implemented (`docs/M7.md`) — `/restaurant/menu` dark editor, owner-only `categories`/`menuItems` CRUD, soft-delete (`visible: false, deleted: true`), staff `soldOut`-only toggle (`serverTimestamp()` + `updatedBy`), safe `imageUrl` allowlist, public `deleted != true` rule, and hidden-category cart revalidation. Pending manual verification (`TC-M7-08`–`TC-M7-22`).
+> **Progress (2027-01-01):** Complete — Hosting redeployed via GitHub Actions on `main`, seed refreshed, and all M7 automated and manual checks (`TC-M7-01`–`TC-M7-22`), Rules Playground security matrix, Firestore Console audit (`updatedAt`/`updatedBy`, soft-deleted shape, 3 indexes unchanged), and M1–M6 regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M8 — Item unavailable flow *(`docs/workflows.md` §2.5 — deferred from M6)*
 - [ ] **Item unavailable** on Pending extends `expiresAt` by 10 minutes (`extendedOnce: true`, once per order).
 - [ ] Record outcome: `replace`, `remove`, `cancel`, or `could not reach` (preserving original order snapshot and audit entry).
 - [ ] Prompt staff to mark unavailable item sold out (reusing M7 `menuItems.soldOut` toggle).
 - **Done when:** all four outcomes work with full audit trail and single-use deadline extension enforced by Security Rules.
+> **Progress (2027-01-01):** Implemented — M8 rules (`pending` single-use `+10m` extend, `pending|accepted` item replace/remove with write-once `original*` snapshot, `statusHistory` tail equality, empty-items denial), `ItemUnavailableSheet`, customer diff/history views, and client-side 5-min same-cart duplicate warning deployed/ready; pending manual verification (`TC-M8-08`–`TC-M8-20`) on `https://gen-lang-client-0751534156.web.app`.
 
 ### M9 — Admin onboarding + support *(original M10)*
 - [ ] Admin creates restaurant record (status `setup`), branding, settings, menu.

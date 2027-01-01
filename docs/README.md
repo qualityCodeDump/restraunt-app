@@ -2,16 +2,16 @@
 
 Consolidated single-page React + Vite web application backed by **Firebase Spark** (Cloud Firestore + Firebase Authentication + Firebase Hosting). Governed by `docs/rules.md` and `docs/workflows.md`.
 
-## Current Milestone: M7 — Menu Management *(Implemented — Pending Manual Verification)*
+## Current Milestone: M8 — Item Unavailable Flow *(Implemented — pending manual verification, 2027-01-01)* · M7 *(Complete — 2027-01-01)*
 
 - Provisioned Firebase project: `gen-lang-client-0751534156`
 - Named Firestore database: `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`
-- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public dark menu + cart + signed-in latest-order strip), `/customer/:slug/checkout`, `/customer/:slug/orders`, `/customer/:slug/orders/:orderId`, `/signin`, `/restaurant` (dark owner/staff dashboard), `/restaurant/menu` (owner CRUD + staff sold-out toggle), `/restaurant/history` (paginated order history), `/admin`
+- Routes: `/` (overview + slug lookup + role shortcut), `/customer/:slug` (public dark menu + cart + signed-in latest-order strip), `/customer/:slug/checkout` (incl. 5-min same-device duplicate warning), `/customer/:slug/orders`, `/customer/:slug/orders/:orderId` (incl. extended-deadline notice, item-change diff & audit history), `/signin`, `/restaurant` (dark owner/staff dashboard + `ItemUnavailableSheet`), `/restaurant/menu` (owner CRUD + staff sold-out toggle), `/restaurant/history` (paginated order history + original vs. updated diff), `/admin`
 - Sync architecture: **30-second polling** (no `onSnapshot` listeners used)
-- Security rules: `firestore.rules` permits public menu read (requiring `visible == true && deleted != true` on `menuItems`), safe profiles, validated pending order create, customer own-order `list` (`limit <= 20`) & optional-reason cancel, restaurant member `orders` `get`/`list` (`limit <= 50`) & exhaustive transitions, restaurant member `['isOpen', 'deviceLastSeenAt']` updates, owner-only `categories`/`menuItems` CRUD (soft-delete only), and staff `soldOut`-only toggle on non-deleted items.
-- Milestone specifications & test cases: `docs/M0.md`–`docs/M6.md` *(Complete — M6 verified 2026-12-31)*, `docs/M7.md` *(implemented; manual verification pending)*
+- Security rules: `firestore.rules` adds M8 single-use `pending -> pending` `+10m` deadline extension, `pending|accepted` item replace/remove with write-once `original*` snapshot & `statusHistory` tail equality, empty-items denial (`items.size() >= 1`), while preserving all M1–M7 rules unchanged.
+- Milestone specifications & test cases: `docs/M0.md`–`docs/M7.md` *(Complete)*, `docs/M8.md` *(Implemented — pending manual verification)*
 
-No Cloud Functions, Cloud Storage, FCM, external audio files, or billing-required features exist in M7.
+No Cloud Functions, Cloud Storage, FCM, external audio files, or billing-required features exist in M8.
 
 ---
 
@@ -32,6 +32,7 @@ All project Markdown files live under `docs/`:
 | `docs/M5.md` | Milestone M5 30s polling, lazy expiry, cancel while pending, order history, and composite index fallback |
 | `docs/M6.md` | Milestone M6 consolidated restaurant dashboard, Web Audio alerts, fulfilment/payment, presence heartbeat & index fallback |
 | `docs/M7.md` | Milestone M7 menu management, owner CRUD, staff sold-out toggle, soft-delete invariant & hidden-category revalidation |
+| `docs/M8.md` | Milestone M8 item unavailable flow, write-once `original*` audit, empty-items guard & client-side duplicate warning |
 | `docs/test-cases.md` | Persistent regression test-case registry across all milestones |
 
 ---
@@ -213,8 +214,8 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 | `firebase-applet-config.json` | Web SDK Firebase configuration (project + named database ID) |
 | `firebase.json` / `.firebaserc` | Firebase Hosting SPA rewrite, rules & indexes mapping, CLI project ID |
 | `firebase-blueprint.json` | M1 domain schema blueprint matching `docs/rules.md` §2.3 |
-| `firestore.rules` | M7 security rules (M6 rules intact + owner menu CRUD, staff `soldOut`-only toggle, public `deleted != true`) |
-| `firestore.indexes.json` | Composite indexes (`restaurants`: `slug, status`; `orders`: `customerId, createdAt`; `orders`: `status, createdAt`) — unchanged in M7 |
+| `firestore.rules` | M8 security rules (M7 rules intact + single-use `pending` `+10m` extend, `pending|accepted` item replace/remove with write-once `original*`, tail history check) |
+| `firestore.indexes.json` | Composite indexes (`restaurants`: `slug, status`; `orders`: `customerId, createdAt`; `orders`: `status, createdAt`) — unchanged in M8 |
 | `eslint.config.mjs` | ESLint flat config for `firestore.rules` security linting |
 | `scripts/seed-m1.mjs` | Zero-dependency local idempotent Firestore seed script |
 | `scripts/verify-isolation-m1.mjs` | Unauthenticated REST isolation verification script |
@@ -225,10 +226,12 @@ Google AI Studio → GitHub (main branch) → GitHub Actions → Firebase Hostin
 | `src/lib/orderStatus.ts` | Pure M5 lazy expiry, countdown, status labels, and cancel-reason helpers |
 | `src/lib/restaurantOrders.ts` | Pure M6 restaurant transition matrix, queue grouping/sorting, and history filters |
 | `src/lib/menuManagement.ts` | Pure M7 menu validators, safe `imageUrl` allowlist, reorder math & public item filtering |
+| `src/lib/orderUnavailable.ts` | Pure M8 item-unavailable replace/remove, empty-order guard, `+10m` extend & write-once `original*` helpers |
 | `src/lib/alertSound.ts` | Zero-asset Web Audio API repeating chime synthesizer for incoming orders |
-| `src/lib/firestore.ts` | Bounded Firestore reads, idempotent create, transactional order transitions, presence & M7 menu CRUD |
+| `src/lib/firestore.ts` | Bounded Firestore reads, idempotent create, transactional order transitions/extensions/item edits, presence & M7 menu CRUD |
 | `src/lib/cart.ts` | Versioned device-local cart storage, merge/math helpers, and `revalidateCart` |
 | `src/lib/roles.ts` | Role parsing, safe `?next=` sanitizer, and guard decision helper |
 | `src/hooks/useAuth.ts` | Shared auth context reading ID token claims and own `users/{uid}.active` flag |
 | `src/components/ItemOptionsModal.tsx` | Dark bottom-sheet option selector (required size pills, add-ons, note, stepper) |
 | `src/components/CartDrawer.tsx` | Dark cart drawer with inline live revalidation & price acknowledgement |
+| `src/components/ItemUnavailableSheet.tsx` | Dark inline restaurant panel for unavailable items, `+10m` extend, 4 outcomes & sold-out prompt |

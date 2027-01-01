@@ -1,25 +1,24 @@
 rules_version = '2';
 
 // =============================================================================
-// Milestone M7 Security Rules — Menu Management (Owner CRUD, Staff Sold-Out Toggle)
-// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §2.7, §2.8
+// Milestone M8 Security Rules — Item Unavailable Flow & Deadline Extension
+// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §2.5
 //
-// Changes from M6:
-// - `categories/{categoryId}`: `allow create, update` for active owner (`isOwnerOf`)
-//   with strict field validation + `updatedAt == request.time` + `updatedBy == request.auth.uid`.
-//   `allow delete` remains DENIED (hide only via `hidden: true`).
-// - `menuItems/{itemId}`:
-//   - Public `get`/`list` now requires `isRestaurantActive(restaurantId)` AND
-//     `existing().get('visible', false) == true` AND `existing().get('deleted', false) != true`.
-//   - `allow create` for active owner (`isOwnerOf`) with strict shape validation,
-//     safe `imageUrl` allowlist (rejects `//`, `/\`, `http://`, `javascript:`, `data:`),
-//     max 10 sizes & 10 add-ons, soft-delete invariant (`!(deleted && visible)`),
-//     `updatedAt == request.time`, and `updatedBy == request.auth.uid`.
-//   - `allow update` for active owner (full validated edit/soft-delete/restore) OR
-//     active staff (`isStaffOf`) strictly restricted to `['soldOut', 'updatedAt', 'updatedBy']`
-//     on non-deleted items (`existing().get('deleted', false) != true`).
-//   - `allow delete` remains DENIED (soft delete: `visible: false, deleted: true`).
-// - `restaurants`, `orders`, `customers`, `users`, and `isActiveUser()` are unchanged from M6.
+// Changes from M7:
+// - `isValidStatusHistoryAppend`: enforces tail equality on the previous last
+//   entry in addition to size+1 and head equality so existing audit entries
+//   cannot be silently mutated.
+// - `isValidRestaurantOrderUpdate`:
+//   - Adds single-use `pending -> pending` deadline extension (`+10m`, strictly
+//     before `prev.expiresAt`, `extendedOnce: false -> true`, required `reason`).
+//   - Adds `pending` (before expiry) and `accepted` item replace/remove branch
+//     (`items`, `subtotal`, `total`, write-once `originalItems`,
+//     `originalSubtotal`, `originalTotal`, required `reason`). Enforces
+//     `areAllOrderItemsValid(next.items)` (1..10 items; empty array denied),
+//     `sumOrderLineTotals == subtotal`, `approxEqual(subtotal + prev.deliveryFee, total)`,
+//     and immutable `prev.deliveryFee`.
+// - `categories`, `menuItems`, `restaurants`, `customers`, `users`, customer
+//   cancel rules, and `isActiveUser()` are unchanged from M7.
 // =============================================================================
 
 service cloud.firestore {
@@ -276,6 +275,7 @@ service cloud.firestore {
         && next.statusHistory is list
         && next.statusHistory.size() == prev.statusHistory.size() + 1
         && next.statusHistory[0] == prev.statusHistory[0]
+        && next.statusHistory[prev.statusHistory.size() - 1] == prev.statusHistory[prev.statusHistory.size() - 1]
         && isValidTransitionHistoryEntry(
           next.statusHistory[prev.statusHistory.size()],
           expectedFrom,
@@ -289,6 +289,12 @@ service cloud.firestore {
       let next = incoming();
       let baseKeys = ['status', 'statusHistory', 'updatedAt', 'updatedBy'];
       let payKeys = ['status', 'paymentStatus', 'statusHistory', 'updatedAt', 'updatedBy'];
+      let extendKeys = ['expiresAt', 'extendedOnce', 'statusHistory', 'updatedAt', 'updatedBy'];
+      let itemChangeKeys = [
+        'items', 'subtotal', 'total',
+        'originalItems', 'originalSubtotal', 'originalTotal',
+        'statusHistory', 'updatedAt', 'updatedBy'
+      ];
       let changed = next.diff(prev).affectedKeys();
       return isRestaurantMember(restaurantId)
         && next.updatedBy == request.auth.uid
@@ -334,6 +340,39 @@ service cloud.firestore {
             && changed.hasOnly(payKeys)
             && (!('paymentStatus' in changed) || next.paymentStatus in ['collected', 'not_collected'])
             && isValidStatusHistoryAppend(prev, next, prev.status, 'cancelled', true))
+          ||
+          // M8: single-use pending deadline extension (+10 min, strictly before expiry, reason required 1..200)
+          (prev.status == 'pending' && next.status == 'pending'
+            && request.time <= prev.expiresAt
+            && prev.extendedOnce == false
+            && next.extendedOnce == true
+            && next.expiresAt is timestamp
+            && next.expiresAt == prev.expiresAt + duration.value(10, 'm')
+            && changed.hasOnly(extendKeys)
+            && isValidStatusHistoryAppend(prev, next, 'pending', 'pending', true))
+          ||
+          // M8: item unavailable replace/remove on pending (before expiry) or accepted orders.
+          // Enforces write-once original* snapshot, 1..10 valid items (empty denied), immutable deliveryFee.
+          (((prev.status == 'pending' && request.time <= prev.expiresAt) || prev.status == 'accepted')
+            && next.status == prev.status
+            && changed.hasOnly(itemChangeKeys)
+            && 'originalItems' in next
+            && 'originalSubtotal' in next
+            && 'originalTotal' in next
+            && ((!('originalItems' in prev) && !('originalSubtotal' in prev) && !('originalTotal' in prev))
+              ? (next.originalItems == prev.items
+                  && next.originalSubtotal == prev.subtotal
+                  && next.originalTotal == prev.total)
+              : (next.originalItems == prev.originalItems
+                  && next.originalSubtotal == prev.originalSubtotal
+                  && next.originalTotal == prev.originalTotal))
+            && next.items is list
+            && areAllOrderItemsValid(next.items)
+            && next.subtotal is number && next.subtotal >= 0
+            && approxEqual(sumOrderLineTotals(next.items), next.subtotal)
+            && next.total is number && next.total >= 0
+            && approxEqual(next.subtotal + prev.deliveryFee, next.total)
+            && isValidStatusHistoryAppend(prev, next, prev.status, prev.status, true))
         );
     }
 
@@ -528,7 +567,8 @@ service cloud.firestore {
       // -----------------------------------------------------------------------
       // Orders subcollection (M4: own-doc get + pending create;
       // M5: customer bounded own-orders list + optional-reason pending cancel;
-      // M6: restaurant member get/list (<=50) + exhaustive transition updates)
+      // M6: restaurant member get/list (<=50) + exhaustive transition updates;
+      // M8: single-use pending +10m extend + pending/accepted item replace/remove with write-once original*
       // Order document ID MUST equal `requestId` for Spark-safe idempotency.
       // `delete` remains DENIED.
       // -----------------------------------------------------------------------

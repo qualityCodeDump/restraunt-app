@@ -32,15 +32,20 @@ import {
 import {
   buildPendingOrderPayload,
   clearCheckoutRequestId,
+  computeCartFingerprint,
   computeDeliveryFeeForType,
   getOrCreateCheckoutRequestId,
   isInAppBrowser,
+  isRecentDuplicateCart,
   isValidCustomerPhone,
+  loadRecentOrderFingerprint,
   MAX_ORDER_LINE_ITEMS,
   normalizeCustomerPhone,
   sanitizeDeliveryAddress,
+  saveRecentOrderFingerprint,
   submitOrderWithIdempotency,
   upsertSavedAddresses,
+  type RecentOrderFingerprintRecord,
 } from '../lib/checkout';
 import {
   createPendingOrderDoc,
@@ -122,6 +127,11 @@ export function CustomerCheckoutPage() {
   const [networkUncertain, setNetworkUncertain] = useState(false);
   const submittingRef = useRef(false);
 
+  // M8: client-side same-cart duplicate warning (5-minute window, localStorage per tenant)
+  const [recentOrderRecord, setRecentOrderRecord] =
+    useState<RecentOrderFingerprintRecord | null>(null);
+  const [dismissedFingerprint, setDismissedFingerprint] = useState<string | null>(null);
+
   const runLiveRevalidation = useCallback(
     async (targetCart: CartContainer): Promise<CartRevalidationResult | null> => {
       if (!targetCart.restaurantId) return null;
@@ -176,6 +186,7 @@ export function CustomerCheckoutPage() {
         const restoredCart = loadCart(found.id, found.slug);
         setCart(restoredCart);
         setRequestId(getOrCreateCheckoutRequestId(found.id));
+        setRecentOrderRecord(loadRecentOrderFingerprint(found.id));
 
         // Choose default order type strictly from restaurant capability
         if (found.supportsDelivery) {
@@ -295,6 +306,15 @@ export function CustomerCheckoutPage() {
   const subtotal = useMemo(() => computeCartSubtotal(cart.items), [cart.items]);
   const deliveryFee = restaurant ? computeDeliveryFeeForType(restaurant, orderType) : 0;
   const total = Math.round((subtotal + deliveryFee) * 100) / 100;
+  const cartFingerprint = useMemo(
+    () => computeCartFingerprint(cart.items, orderType),
+    [cart.items, orderType]
+  );
+  const isDuplicateWarningVisible = useMemo(() => {
+    if (!recentOrderRecord || cart.items.length === 0) return false;
+    if (dismissedFingerprint === cartFingerprint) return false;
+    return isRecentDuplicateCart(recentOrderRecord, cartFingerprint);
+  }, [recentOrderRecord, cart.items.length, dismissedFingerprint, cartFingerprint]);
 
   const hasHardBlocker = Boolean(revalidation?.hasHardBlocker);
   const hasPriceChange = Boolean(revalidation?.hasPriceChange);
@@ -445,7 +465,15 @@ export function CustomerCheckoutPage() {
           }),
         ]);
 
-        // Clear ONLY this tenant's cart + requestId after creation/verification succeeds
+        // Clear ONLY this tenant's cart + requestId after creation/verification succeeds,
+        // and store the same-device duplicate-cart fingerprint for the 5-minute window.
+        saveRecentOrderFingerprint(restaurant.id, {
+          orderId: outcome.orderId,
+          fingerprint: cartFingerprint,
+          placedAtMs: Date.now(),
+          orderType,
+          total: payload.total,
+        });
         saveCart(clearCart(cart));
         clearCheckoutRequestId(restaurant.id);
         navigate(`/customer/${restaurant.slug}/orders/${outcome.orderId}`, { replace: true });
@@ -489,6 +517,7 @@ export function CustomerCheckoutPage() {
     customerName,
     customerPhone,
     savedAddresses,
+    cartFingerprint,
     navigate,
   ]);
 
@@ -1233,6 +1262,44 @@ export function CustomerCheckoutPage() {
                 .
               </p>
             )}
+          </div>
+        )}
+
+        {isDuplicateWarningVisible && recentOrderRecord && (
+          <div
+            role="status"
+            className="rounded-2xl border border-amber-400/45 bg-amber-950/45 px-4 py-3.5 text-xs text-amber-100 space-y-2.5"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-semibold text-amber-200">
+                  Similar order placed recently on this device
+                </p>
+                <p className="leading-relaxed text-amber-100/90">
+                  You placed the same items as{' '}
+                  <span className="font-mono font-semibold text-amber-200">
+                    #{recentOrderRecord.orderId.slice(-8)}
+                  </span>{' '}
+                  within the last 5 minutes. You can check that order or continue placing a new one.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <Link
+                to={`/customer/${restaurant.slug}/orders/${recentOrderRecord.orderId}`}
+                className="inline-flex min-h-8 items-center rounded-full border border-amber-300/45 bg-amber-900/40 px-3.5 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-900/60"
+              >
+                View previous order
+              </Link>
+              <button
+                type="button"
+                onClick={() => setDismissedFingerprint(cartFingerprint)}
+                className="inline-flex min-h-8 items-center rounded-full px-3 py-1 text-xs font-semibold text-amber-200 underline hover:text-amber-100 cursor-pointer"
+              >
+                Place order anyway
+              </button>
+            </div>
           </div>
         )}
 

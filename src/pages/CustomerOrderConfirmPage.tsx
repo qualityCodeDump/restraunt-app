@@ -4,6 +4,8 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Loader2,
   MapPin,
@@ -14,6 +16,7 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
+import { hasOrderBeenModified } from '../lib/orderUnavailable';
 import { useAuth } from '../hooks/useAuth';
 import {
   cancelPendingOrder,
@@ -74,6 +77,7 @@ export function CustomerOrderConfirmPage() {
     tone: 'error' | 'info' | 'success';
     text: string;
   } | null>(null);
+  const [showOriginalItems, setShowOriginalItems] = useState(false);
 
   const pollReqIdRef = useRef(0);
   const mountedRef = useRef(true);
@@ -469,6 +473,17 @@ export function CustomerOrderConfirmPage() {
           </p>
         </div>
 
+        {/* M8: Extended-deadline notice (pending orders only) */}
+        {order.extendedOnce && effectiveStatus === OrderStatus.PENDING && (
+          <div className="rounded-2xl border border-amber-400/40 bg-amber-950/40 px-4 py-3 text-xs text-amber-100">
+            <p className="font-semibold text-amber-200">Acceptance deadline extended (+10 min)</p>
+            <p className="mt-0.5 leading-relaxed">
+              The restaurant extended the response window once to reach you about an item on your
+              order. Please keep your phone nearby.
+            </p>
+          </div>
+        )}
+
         {/* Terminal reason box (Rejected / Expired / Cancelled) */}
         {showTerminalAlert && statusReason && (
           <div className="rounded-2xl border border-menu-border bg-menu-card p-4 text-xs">
@@ -634,6 +649,68 @@ export function CustomerOrderConfirmPage() {
         </p>
       </section>
 
+      {/* M8: Order updated by restaurant diff card */}
+      {hasOrderBeenModified(order) && order.originalItems && (
+        <section className="rounded-3xl border border-amber-400/40 bg-amber-950/25 p-5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 className="font-display text-sm font-semibold text-amber-200">
+                Order updated by restaurant
+              </h2>
+              <p className="text-amber-100/85">
+                Original total{' '}
+                {typeof order.originalTotal === 'number' && (
+                  <span className="font-mono line-through text-amber-200/80 tabular-nums">
+                    {formatInr(order.originalTotal)}
+                  </span>
+                )}{' '}
+                → Updated total{' '}
+                <span className="font-mono font-semibold text-menu-lime tabular-nums">
+                  {formatInr(order.total)}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowOriginalItems((prev) => !prev)}
+              className="inline-flex min-h-8 items-center gap-1 rounded-full border border-amber-300/35 bg-amber-900/35 px-3 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-900/55 cursor-pointer"
+            >
+              {showOriginalItems ? (
+                <>
+                  Hide original <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </>
+              ) : (
+                <>
+                  View original items <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </>
+              )}
+            </button>
+          </div>
+
+          {showOriginalItems && (
+            <ul className="divide-y divide-amber-400/20 rounded-2xl border border-amber-400/25 bg-menu-canvas/55 px-3.5 py-1">
+              {order.originalItems.map((item, idx) => (
+                <li
+                  key={`orig-${item.itemId}-${idx}`}
+                  className="flex items-start justify-between gap-3 py-2 text-amber-100/90"
+                >
+                  <span>
+                    <span className="font-mono">{item.quantity}×</span> {item.name}
+                    {item.sizeLabel ? ` (${item.sizeLabel})` : ''}
+                    {item.addons.length > 0
+                      ? ` · + ${item.addons.map((a) => a.label).join(', ')}`
+                      : ''}
+                  </span>
+                  <span className="shrink-0 font-mono tabular-nums">
+                    {formatInr(item.lineTotal)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {/* Embedded summary */}
       <section className="rounded-3xl border border-menu-border bg-menu-panel p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-menu-text">
@@ -706,6 +783,48 @@ export function CustomerOrderConfirmPage() {
           </div>
         </dl>
       </section>
+
+      {/* M8: Compact Changes & history audit timeline */}
+      {order.statusHistory.length > 0 && (
+        <section className="rounded-3xl border border-menu-border bg-menu-panel p-5 space-y-3">
+          <h2 className="font-display text-sm font-semibold text-menu-text">
+            Changes &amp; history
+          </h2>
+          <ol className="space-y-2 text-xs">
+            {order.statusHistory.map((entry, idx) => {
+              const actorLabel = entry.updatedBy === order.customerId ? 'You' : 'Restaurant';
+              const ts = entry.updatedAt?.toDate?.() ?? null;
+              const transitionLabel =
+                entry.from === null
+                  ? 'Order placed'
+                  : entry.from === entry.to
+                    ? 'Order updated'
+                    : `${getOrderStatusLabel(entry.from)} → ${getOrderStatusLabel(entry.to)}`;
+              return (
+                <li
+                  key={`${idx}-${entry.to}`}
+                  className="rounded-xl border border-menu-border/80 bg-menu-card/60 px-3.5 py-2.5 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-menu-text">
+                      {transitionLabel} ·{' '}
+                      <span className="text-menu-lime">{actorLabel}</span>
+                    </span>
+                    {ts && (
+                      <span className="font-mono text-[11px] text-menu-subtle">
+                        {formatIstTimestamp(ts)}
+                      </span>
+                    )}
+                  </div>
+                  {entry.reason && (
+                    <p className="text-menu-muted leading-relaxed">{entry.reason}</p>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link

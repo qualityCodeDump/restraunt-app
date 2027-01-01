@@ -17,6 +17,7 @@ import { useAuth } from '../hooks/useAuth';
 import { getRestaurantOrderHistory } from '../lib/firestore';
 import { formatIstTimestamp } from '../lib/hours';
 import { OrderType, PaymentStatus, type OrderDoc } from '../lib/models';
+import { hasOrderBeenModified } from '../lib/orderUnavailable';
 import {
   computeEffectiveOrderStatus,
   formatShortOrderRef,
@@ -240,6 +241,16 @@ export function RestaurantHistoryPage() {
                         <span className="text-xs font-medium text-menu-text">
                           {order.customerName}
                         </span>
+                        {order.extendedOnce && (
+                          <span className="inline-flex items-center rounded-full border border-amber-400/40 bg-amber-950/60 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                            Extended
+                          </span>
+                        )}
+                        {hasOrderBeenModified(order) && (
+                          <span className="inline-flex items-center rounded-full border border-menu-lime/40 bg-menu-lime/10 px-2 py-0.5 text-[10px] font-semibold text-menu-lime">
+                            Modified
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-menu-muted">
                         <span>{order.type === OrderType.DELIVERY ? 'Delivery' : 'Takeaway'}</span>
@@ -303,26 +314,74 @@ export function RestaurantHistoryPage() {
                       </div>
                     )}
 
-                    <ul className="divide-y divide-menu-border/60 rounded-xl border border-menu-border bg-menu-panel px-3 py-1">
-                      {order.items.map((item, idx) => (
-                        <li
-                          key={`${item.itemId}-${idx}`}
-                          className="flex items-start justify-between gap-2 py-1.5"
-                        >
-                          <span className="text-menu-text">
-                            <span className="font-mono text-menu-lime">{item.quantity}×</span>{' '}
-                            {item.name}
-                            {item.sizeLabel ? ` (${item.sizeLabel})` : ''}
-                            {item.addons.length > 0
-                              ? ` · + ${item.addons.map((a) => a.label).join(', ')}`
-                              : ''}
-                          </span>
-                          <span className="font-mono text-menu-text tabular-nums">
-                            {formatInr(item.lineTotal)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    {hasOrderBeenModified(order) && order.originalItems && (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl border border-amber-400/35 bg-amber-950/25 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-amber-200">Original order</p>
+                            {typeof order.originalTotal === 'number' && (
+                              <span className="font-mono line-through text-amber-200/80 tabular-nums">
+                                {formatInr(order.originalTotal)}
+                              </span>
+                            )}
+                          </div>
+                          <ul className="divide-y divide-amber-400/20 text-[11px] text-amber-100/90">
+                            {order.originalItems.map((item, idx) => (
+                              <li key={`orig-${item.itemId}-${idx}`} className="flex justify-between gap-2 py-1">
+                                <span>
+                                  {item.quantity}× {item.name}
+                                  {item.sizeLabel ? ` (${item.sizeLabel})` : ''}
+                                </span>
+                                <span className="font-mono tabular-nums">{formatInr(item.lineTotal)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="rounded-xl border border-menu-lime/35 bg-menu-lime/5 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-menu-lime">Updated order</p>
+                            <span className="font-mono font-semibold text-menu-lime tabular-nums">
+                              {formatInr(order.total)}
+                            </span>
+                          </div>
+                          <ul className="divide-y divide-menu-border/60 text-[11px] text-menu-text">
+                            {order.items.map((item, idx) => (
+                              <li key={`upd-${item.itemId}-${idx}`} className="flex justify-between gap-2 py-1">
+                                <span>
+                                  {item.quantity}× {item.name}
+                                  {item.sizeLabel ? ` (${item.sizeLabel})` : ''}
+                                </span>
+                                <span className="font-mono tabular-nums">{formatInr(item.lineTotal)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    )}
+
+                    {!hasOrderBeenModified(order) && (
+                      <ul className="divide-y divide-menu-border/60 rounded-xl border border-menu-border bg-menu-panel px-3 py-1">
+                        {order.items.map((item, idx) => (
+                          <li
+                            key={`${item.itemId}-${idx}`}
+                            className="flex items-start justify-between gap-2 py-1.5"
+                          >
+                            <span className="text-menu-text">
+                              <span className="font-mono text-menu-lime">{item.quantity}×</span>{' '}
+                              {item.name}
+                              {item.sizeLabel ? ` (${item.sizeLabel})` : ''}
+                              {item.addons.length > 0
+                                ? ` · + ${item.addons.map((a) => a.label).join(', ')}`
+                                : ''}
+                            </span>
+                            <span className="font-mono text-menu-text tabular-nums">
+                              {formatInr(item.lineTotal)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
 
                     {order.statusHistory.length > 0 && (
                       <div className="space-y-1 pt-1">

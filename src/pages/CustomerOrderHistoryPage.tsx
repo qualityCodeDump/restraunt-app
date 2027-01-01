@@ -16,6 +16,7 @@ import { useAuth } from '../hooks/useAuth';
 import { getCustomerOrderHistory, getRestaurantBySlug } from '../lib/firestore';
 import { formatIstTimestamp } from '../lib/hours';
 import { OrderType, type OrderDoc, type RestaurantDoc } from '../lib/models';
+import { hasOrderBeenModified } from '../lib/orderUnavailable';
 import {
   computeEffectiveOrderStatus,
   formatShortOrderRef,
@@ -245,6 +246,11 @@ export function CustomerOrderHistoryPage() {
                           {getOrderStatusLabel(effectiveStatus)}
                         </span>
                         <span className="font-mono text-xs text-menu-subtle">#{shortRef}</span>
+                        {hasOrderBeenModified(order) && (
+                          <span className="inline-flex items-center rounded-full border border-menu-lime/40 bg-menu-lime/10 px-2 py-0.5 text-[10px] font-semibold text-menu-lime">
+                            Updated
+                          </span>
+                        )}
                       </div>
 
                       <p className="text-sm font-medium text-menu-text truncate">
@@ -274,9 +280,18 @@ export function CustomerOrderHistoryPage() {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono text-sm font-semibold text-menu-lime tabular-nums">
-                        {formatInr(order.total)}
-                      </span>
+                      <div className="text-right">
+                        {hasOrderBeenModified(order) &&
+                          typeof order.originalTotal === 'number' &&
+                          order.originalTotal !== order.total && (
+                            <span className="block font-mono text-[11px] line-through text-menu-subtle tabular-nums">
+                              {formatInr(order.originalTotal)}
+                            </span>
+                          )}
+                        <span className="font-mono text-sm font-semibold text-menu-lime tabular-nums">
+                          {formatInr(order.total)}
+                        </span>
+                      </div>
                       <ChevronRight
                         className="h-4 w-4 text-menu-subtle transition-transform group-hover:translate-x-0.5 group-hover:text-menu-lime"
                         aria-hidden="true"

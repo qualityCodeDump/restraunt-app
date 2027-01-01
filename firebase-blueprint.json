@@ -72,6 +72,9 @@
         "subtotal": { "type": "number" },
         "deliveryFee": { "type": "number" },
         "total": { "type": "number" },
+        "originalItems": { "type": "array" },
+        "originalSubtotal": { "type": "number" },
+        "originalTotal": { "type": "number" },
         "status": {
           "type": "string",
           "enum": ["pending", "accepted", "ready", "out_for_delivery", "completed", "rejected", "cancelled", "expired"]

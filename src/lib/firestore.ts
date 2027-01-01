@@ -64,6 +64,18 @@ import {
   sanitizeStaffReason,
   type RestaurantHistoryFilter,
 } from './restaurantOrders';
+import {
+  EXTEND_DEADLINE_MS,
+  MAX_ORDER_ITEMS_CAP,
+  buildOriginalSnapshotFields,
+  canExtendOrderDeadline,
+  canModifyOrderItems,
+  computeExtendedExpiresAtMs,
+  getExtensionReason,
+  normalizeOrderItemSnapshot,
+  recomputeOrderTotals,
+  sanitizeUnavailableReason,
+} from './orderUnavailable';
 
 // Bounded query limits per docs/rules.md §1.6 (no unbounded collection scans)
 export const QUERY_LIMITS = {
@@ -524,6 +536,15 @@ function mapOrderDoc(snap: DocumentSnapshot<DocumentData>): OrderDoc {
     subtotal: Number(data.subtotal ?? 0),
     deliveryFee: Number(data.deliveryFee ?? 0),
     total: Number(data.total ?? 0),
+    ...(Array.isArray(data.originalItems)
+      ? { originalItems: data.originalItems as OrderItemSnapshot[] }
+      : {}),
+    ...(typeof data.originalSubtotal === 'number'
+      ? { originalSubtotal: Number(data.originalSubtotal) }
+      : {}),
+    ...(typeof data.originalTotal === 'number'
+      ? { originalTotal: Number(data.originalTotal) }
+      : {}),
     status: Object.values(OrderStatus).includes(data.status as OrderStatus)
       ? (data.status as OrderStatus)
       : OrderStatus.PENDING,
@@ -890,6 +911,212 @@ export async function transitionOrderStatus(
 
       tx.update(orderRef, updatePayload);
       return { status: 'updated', newStatus: targetStatus };
+    });
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+    if (code === 'permission-denied' || code.includes('permission-denied')) {
+      return { status: 'permission_denied' };
+    }
+    throw error;
+  }
+}
+
+export type ExtendOrderOutcome =
+  | { status: 'extended'; newExpiresAtMs: number }
+  | { status: 'not_found' }
+  | { status: 'not_pending'; currentStatus: OrderStatus }
+  | { status: 'already_extended' }
+  | { status: 'expired' }
+  | { status: 'permission_denied' };
+
+/**
+ * M8: Single-use +10 min deadline extension for pending orders only.
+ * Enforced independently by `isValidRestaurantOrderUpdate` in `firestore.rules`.
+ */
+export async function extendOrderDeadlineOnce(
+  restaurantId: string,
+  orderId: string,
+  actorUid: string,
+  reason?: string
+): Promise<ExtendOrderOutcome> {
+  const orderRef = doc(db, COLLECTION_PATHS.orders(restaurantId), orderId);
+  const cleanReason = getExtensionReason(reason);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) {
+        return { status: 'not_found' };
+      }
+
+      const data = snap.data();
+      const liveStatusRaw = String(data.status ?? OrderStatus.PENDING);
+      const liveStatus = Object.values(OrderStatus).includes(liveStatusRaw as OrderStatus)
+        ? (liveStatusRaw as OrderStatus)
+        : OrderStatus.PENDING;
+
+      const check = canExtendOrderDeadline(
+        {
+          status: liveStatus,
+          expiresAt: data.expiresAt as Timestamp,
+          extendedOnce: Boolean(data.extendedOnce ?? false),
+        },
+        Date.now()
+      );
+      if (!check.allowed) {
+        if (check.code === 'already_extended') return { status: 'already_extended' };
+        if (check.code === 'expired') return { status: 'expired' };
+        return { status: 'not_pending', currentStatus: liveStatus };
+      }
+
+      const nextExpiresAtMs =
+        computeExtendedExpiresAtMs(data.expiresAt) ?? Date.now() + EXTEND_DEADLINE_MS;
+      const prevHistory = Array.isArray(data.statusHistory)
+        ? (data.statusHistory as OrderStatusHistoryEntry[])
+        : [];
+      const entry: OrderStatusHistoryEntry = {
+        from: OrderStatus.PENDING,
+        to: OrderStatus.PENDING,
+        updatedBy: actorUid,
+        updatedAt: Timestamp.now(),
+        reason: cleanReason,
+      };
+
+      tx.update(orderRef, {
+        expiresAt: Timestamp.fromMillis(nextExpiresAtMs),
+        extendedOnce: true,
+        statusHistory: [...prevHistory, entry],
+        updatedAt: serverTimestamp(),
+        updatedBy: actorUid,
+      });
+
+      return { status: 'extended', newExpiresAtMs: nextExpiresAtMs };
+    });
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+    if (code === 'permission-denied' || code.includes('permission-denied')) {
+      return { status: 'permission_denied' };
+    }
+    throw error;
+  }
+}
+
+export type ApplyOrderItemChangeOutcome =
+  | { status: 'updated'; subtotal: number; total: number; isFirstEdit: boolean }
+  | { status: 'not_found' }
+  | { status: 'stale_state'; currentStatus: OrderStatus }
+  | { status: 'expired' }
+  | { status: 'empty_items' }
+  | { status: 'invalid'; message: string }
+  | { status: 'permission_denied' };
+
+/**
+ * M8: Replace or remove items on a `pending` (before expiry) or `accepted` order.
+ * Implements Option A write-once `originalItems`/`originalSubtotal`/`originalTotal`:
+ * first edit persists them from `prev`, subsequent edits omit them so Firestore
+ * preserves them unchanged. `deliveryFee` is never mutated.
+ */
+export async function applyOrderItemChange(
+  restaurantId: string,
+  orderId: string,
+  actorUid: string,
+  input: {
+    nextItems: readonly OrderItemSnapshot[];
+    reason: string;
+  }
+): Promise<ApplyOrderItemChangeOutcome> {
+  if (input.nextItems.length === 0) {
+    return { status: 'empty_items' };
+  }
+  if (input.nextItems.length > MAX_ORDER_ITEMS_CAP) {
+    return {
+      status: 'invalid',
+      message: `Orders can contain at most ${MAX_ORDER_ITEMS_CAP} line items.`,
+    };
+  }
+  const cleanReason = sanitizeUnavailableReason(input.reason);
+  if (cleanReason.length < 1) {
+    return {
+      status: 'invalid',
+      message: 'A short reason is required when updating order items.',
+    };
+  }
+
+  const orderRef = doc(db, COLLECTION_PATHS.orders(restaurantId), orderId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) {
+        return { status: 'not_found' };
+      }
+
+      const data = snap.data();
+      const liveStatusRaw = String(data.status ?? OrderStatus.PENDING);
+      const liveStatus = Object.values(OrderStatus).includes(liveStatusRaw as OrderStatus)
+        ? (liveStatusRaw as OrderStatus)
+        : OrderStatus.PENDING;
+
+      const check = canModifyOrderItems(
+        { status: liveStatus, expiresAt: data.expiresAt as Timestamp },
+        Date.now()
+      );
+      if (!check.allowed) {
+        if (check.code === 'expired') return { status: 'expired' };
+        return { status: 'stale_state', currentStatus: liveStatus };
+      }
+
+      const normalizedNext = input.nextItems.map((item) => normalizeOrderItemSnapshot(item));
+      const deliveryFee = Number(data.deliveryFee ?? 0);
+      const { subtotal, total } = recomputeOrderTotals(normalizedNext, deliveryFee);
+
+      const originalPayload = buildOriginalSnapshotFields({
+        items: Array.isArray(data.items) ? (data.items as OrderItemSnapshot[]) : [],
+        subtotal: Number(data.subtotal ?? 0),
+        total: Number(data.total ?? 0),
+        originalItems: Array.isArray(data.originalItems)
+          ? (data.originalItems as OrderItemSnapshot[])
+          : undefined,
+        originalSubtotal:
+          typeof data.originalSubtotal === 'number' ? Number(data.originalSubtotal) : undefined,
+        originalTotal:
+          typeof data.originalTotal === 'number' ? Number(data.originalTotal) : undefined,
+      });
+
+      const prevHistory = Array.isArray(data.statusHistory)
+        ? (data.statusHistory as OrderStatusHistoryEntry[])
+        : [];
+      const entry: OrderStatusHistoryEntry = {
+        from: liveStatus,
+        to: liveStatus,
+        updatedBy: actorUid,
+        updatedAt: Timestamp.now(),
+        reason: cleanReason,
+      };
+
+      const updatePayload: Record<string, unknown> = {
+        items: normalizedNext,
+        subtotal,
+        total,
+        statusHistory: [...prevHistory, entry],
+        updatedAt: serverTimestamp(),
+        updatedBy: actorUid,
+        ...originalPayload.fields,
+      };
+
+      tx.update(orderRef, updatePayload);
+      return {
+        status: 'updated',
+        subtotal,
+        total,
+        isFirstEdit: originalPayload.isFirstEdit,
+      };
     });
   } catch (error) {
     const code =

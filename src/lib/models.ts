@@ -162,6 +162,9 @@ export interface OrderDoc {
   subtotal: number;
   deliveryFee: number;
   total: number;
+  originalItems?: OrderItemSnapshot[];
+  originalSubtotal?: number;
+  originalTotal?: number;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
   expiresAt: Timestamp;
