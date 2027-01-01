@@ -38,8 +38,10 @@ import {
   getPublicMenu,
   getRestaurantById,
   getRestaurantBySlug,
+  getVisibleCategories,
   getVisibleMenuItems,
 } from '../lib/firestore';
+import { filterPublicMenuItems } from '../lib/menuManagement';
 import {
   DISPLAY_WEEKDAYS,
   evaluateRestaurantAvailability,
@@ -366,14 +368,17 @@ export function CustomerMenuPage() {
       setRevalidating(true);
       setRevalidationError(null);
       try {
-        const [freshRestaurant, freshItems] = await Promise.all([
+        const [freshRestaurant, freshCategories, rawFreshItems] = await Promise.all([
           getRestaurantById(targetCart.restaurantId, { fromServer: true }),
+          getVisibleCategories(targetCart.restaurantId, { fromServer: true }),
           getVisibleMenuItems(targetCart.restaurantId, { fromServer: true }),
         ]);
         if (reqId !== revalidationReqIdRef.current) return null;
         if (freshRestaurant) {
           setRestaurant(freshRestaurant);
         }
+        const freshItems = filterPublicMenuItems(rawFreshItems, freshCategories);
+        setCategories(freshCategories);
         setItems(freshItems);
         const result = revalidateCart(targetCart, freshRestaurant, freshItems);
         setRevalidation(result);

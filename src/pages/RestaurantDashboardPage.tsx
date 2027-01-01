@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Store,
+  UtensilsCrossed,
   Wifi,
   WifiOff,
   XCircle,
@@ -852,6 +853,14 @@ export function RestaurantDashboardPage() {
             </button>
 
             <Link
+              to="/restaurant/menu"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-menu-border bg-menu-card px-4 text-xs font-semibold text-menu-text hover:border-menu-lime/60"
+            >
+              <UtensilsCrossed className="h-3.5 w-3.5 text-menu-lime" aria-hidden="true" />
+              Menu
+            </Link>
+
+            <Link
               to="/restaurant/history"
               className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-menu-border bg-menu-card px-4 text-xs font-semibold text-menu-text hover:border-menu-lime/60"
             >
@@ -1171,12 +1180,12 @@ export function RestaurantDashboardPage() {
       {/* Role-aware future module summary (no write access yet) */}
       <section className="rounded-3xl border border-menu-border bg-menu-panel p-5 text-xs text-menu-muted space-y-1.5">
         <p className="font-semibold text-menu-text">
-          {isOwner ? 'Owner tools (upcoming)' : 'Staff permissions'}
+          {isOwner ? 'Owner tools' : 'Staff permissions'}
         </p>
         <p className="leading-relaxed">
           {isOwner
-            ? 'Menu & price editing, delivery settings, staff access, and data export are owner-only and arrive in Milestone M7+. Item unavailable outcome handling arrives in Milestone M8.'
-            : 'Staff accounts can handle orders, toggle ordering ON/OFF, and view history. Menu/price editing, delivery settings, staff management, and exports are owner-only.'}
+            ? 'Menu & price editing is live on Menu (/restaurant/menu). Item unavailable outcome handling arrives in Milestone M8; delivery settings, staff access, and data export arrive in Milestone M9+.'
+            : 'Staff accounts can handle orders, toggle ordering ON/OFF, view history, and mark items Sold out / Available on Menu (/restaurant/menu). Price/menu editing, delivery settings, staff management, and exports are owner-only.'}
         </p>
       </section>
     </div>

@@ -115,7 +115,7 @@ Cloud Functions · Cloud Storage · FCM · Firestore realtime listeners (require
 ### 2.4 Security Rules — must enforce
 
 - Public read of restaurant branding/menu by slug; **all writes require auth**.
-- Tenant isolation: `request.auth.token.restaurantId == resource.data.restaurantId` for staff/owner operations.
+- Tenant isolation: `request.auth.token.restaurantId == restaurantId` (matched against the subcollection path ID) for staff/owner operations.
 - Role checks per Section 2.8 of the workflows document (Owner vs Staff).
 - Status transitions valid per the lifecycle table; final states immutable.
 - Accept/reject refused when `now > expiresAt`.
@@ -217,19 +217,19 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 > **Progress (2026-12-30):** Complete — `orders (customerId ASC, createdAt DESC)` composite index Enabled, Hosting redeployed on `main`, and all M5 automated and manual checks (`TC-M5-01`–`TC-M5-16`), Rules Playground denials/caps, Console sanity checks, and M1–M4 regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M6 — Restaurant dashboard + accept/reject + fulfilment/payment + availability/auto-pause *(consolidated from original M6, M7, M9)*
-- [ ] Pending orders at top with countdown.
-- [ ] New order alert with sound after user interaction.
-- [ ] Accept / Reject (reason) actions; staff `pending → cancelled` requires reason.
-- [ ] Concurrent actions: first write wins; loser sees current state.
-- [ ] Accept refused after `expiresAt`.
-- [ ] Delivery: `accepted → out_for_delivery → completed`.
-- [ ] Takeaway: `accepted → ready → completed`.
-- [ ] Cash `collected` / `not_collected` recorded at completion.
-- [ ] Cancel after acceptance requires a reason.
-- [ ] Online switch (owner/staff) + `deviceLastSeenAt` heartbeat (~60s; auto-pause at ~3 min hidden/offline).
-- [ ] Dashboard explains the pause reason; pause blocks new orders only; accepted/pending remain actionable.
+- [x] Pending orders at top with countdown.
+- [x] New order alert with sound after user interaction.
+- [x] Accept / Reject (reason) actions; staff `pending → cancelled` requires reason.
+- [x] Concurrent actions: first write wins; loser sees current state.
+- [x] Accept refused after `expiresAt`.
+- [x] Delivery: `accepted → out_for_delivery → completed`.
+- [x] Takeaway: `accepted → ready → completed`.
+- [x] Cash `collected` / `not_collected` recorded at completion.
+- [x] Cancel after acceptance requires a reason.
+- [x] Online switch (owner/staff) + `deviceLastSeenAt` heartbeat (~60s; auto-pause at ~3 min hidden/offline).
+- [x] Dashboard explains the pause reason; pause blocks new orders only; accepted/pending remain actionable.
 - **Done when:** two dashboard sessions handle concurrent actions correctly, expired orders cannot be accepted, both order types complete with cash status, and simulated offline device triggers pause while pending orders stay actionable.
-> **Progress (2026-12-30):** Implemented (`docs/M6.md`) — dark dashboard & history, Web Audio chime, `runTransaction` transitions, heartbeat/online switch (`['isOpen', 'deviceLastSeenAt']` only), and `orders (status ASC, createdAt DESC)` index definition. Pending manual browser verification (`TC-M6-08`–`TC-M6-18`).
+> **Progress (2026-12-31):** Complete — `orders (status ASC, createdAt DESC)` composite index Enabled, Hosting redeployed via GitHub Actions on `main`, seed refreshed, and all M6 automated and manual checks (`TC-M6-01`–`TC-M6-18`), Rules Playground security matrix, Firestore Console sanity checks, and M1–M5 regression spot-checks verified **PASS** on `https://gen-lang-client-0751534156.web.app`.
 
 ### M7 — Menu management *(original M8)*
 - [ ] Category CRUD (create, rename, reorder, hide).
@@ -238,6 +238,7 @@ Every milestone has a `docs/M<number>.md` containing niche specifications and th
 - [ ] Delete removes from menu but keeps order history intact.
 - [ ] Staff blocked from price edits by rules.
 - **Done when:** owner edits menu, staff is blocked, and placed orders retain the original item data.
+> **Progress (2027-01-01):** Implemented (`docs/M7.md`) — `/restaurant/menu` dark editor, owner-only `categories`/`menuItems` CRUD, soft-delete (`visible: false, deleted: true`), staff `soldOut`-only toggle (`serverTimestamp()` + `updatedBy`), safe `imageUrl` allowlist, public `deleted != true` rule, and hidden-category cart revalidation. Pending manual verification (`TC-M7-08`–`TC-M7-22`).
 
 ### M8 — Item unavailable flow *(`docs/workflows.md` §2.5 — deferred from M6)*
 - [ ] **Item unavailable** on Pending extends `expiresAt` by 10 minutes (`extendedOnce: true`, once per order).

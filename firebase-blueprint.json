@@ -29,7 +29,9 @@
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "order": { "type": "number" },
-        "hidden": { "type": "boolean" }
+        "hidden": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["name", "order", "hidden"]
     },
@@ -48,7 +50,10 @@
         "addons": { "type": "array" },
         "calories": { "type": "number" },
         "visible": { "type": "boolean" },
-        "soldOut": { "type": "boolean" }
+        "soldOut": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["name", "categoryId", "price", "visible", "soldOut"]
     },

@@ -87,6 +87,8 @@ export interface CategoryDoc {
   name: string;
   order: number;
   hidden: boolean;
+  updatedAt?: Timestamp;
+  updatedBy?: string;
 }
 
 export interface MenuItemSize {
@@ -113,6 +115,9 @@ export interface MenuItemDoc {
   calories?: number | null;
   visible: boolean;
   soldOut: boolean;
+  deleted?: boolean;
+  updatedAt?: Timestamp;
+  updatedBy?: string;
 }
 
 /** Embedded denormalized order item snapshot (docs/rules.md §2.3) */

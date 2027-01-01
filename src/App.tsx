@@ -17,6 +17,7 @@ import { CustomerOrderHistoryPage } from './pages/CustomerOrderHistoryPage';
 import { LandingPage } from './pages/LandingPage';
 import { RestaurantDashboardPage } from './pages/RestaurantDashboardPage';
 import { RestaurantHistoryPage } from './pages/RestaurantHistoryPage';
+import { RestaurantMenuPage } from './pages/RestaurantMenuPage';
 import { SignInPage } from './pages/SignInPage';
 
 export default function App() {
@@ -54,6 +55,17 @@ export default function App() {
                     requireRestaurantId
                   >
                     <RestaurantHistoryPage />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/restaurant/menu"
+                element={
+                  <RequireRole
+                    allowedRoles={[UserRole.OWNER, UserRole.STAFF]}
+                    requireRestaurantId
+                  >
+                    <RestaurantMenuPage />
                   </RequireRole>
                 }
               />

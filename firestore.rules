@@ -1,26 +1,25 @@
 rules_version = '2';
 
 // =============================================================================
-// Milestone M6 Security Rules — Restaurant Dashboard, Accept/Reject, Fulfilment & Presence
-// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §2.1–§2.6, §2.8, §4
+// Milestone M7 Security Rules — Menu Management (Owner CRUD, Staff Sold-Out Toggle)
+// Contract: docs/rules.md §1.4, §2.3, §2.4 & docs/workflows.md §2.7, §2.8
 //
-// Changes from M5:
-// - `restaurants/{restaurantId}`: `allow update` for active owner/staff (`isRestaurantMember`)
-//   strictly restricted to `['isOpen', 'deviceLastSeenAt']` (`isOpen is bool`,
-//   `deviceLastSeenAt == request.time`). No `updatedAt` field added.
-// - `orders/{orderId}`:
-//   - `allow get`: customer own-doc OR `isRestaurantMember(restaurantId)`.
-//   - `allow list`: customer own-orders (`limit <= 20`) OR `isRestaurantMember(restaurantId)`
-//     (`limit <= 50`).
-//   - `allow update`: customer own pending cancel (`isValidCustomerCancelUpdate`, optional reason)
-//     OR `isValidRestaurantOrderUpdate(restaurantId)` (exhaustive transitions, `request.time <=
-//     expiresAt` on `pending -> accepted`, required reason `1..200` on `pending -> rejected`,
-//     `pending -> cancelled` for staff, and post-acceptance `-> cancelled`, plus `paymentStatus`
-//     `collected`/`not_collected` on completion).
-//   - `allow delete` remains DENIED.
-// - `isActiveUser()` stays enforced inside `isOwnerOf`/`isStaffOf` so deactivated staff/owners
-//   are denied at rule level. `admin` remains excluded from restaurant order mutations.
-// - `categories`, `menuItems`, `customers`, and `users` are unchanged from M5.
+// Changes from M6:
+// - `categories/{categoryId}`: `allow create, update` for active owner (`isOwnerOf`)
+//   with strict field validation + `updatedAt == request.time` + `updatedBy == request.auth.uid`.
+//   `allow delete` remains DENIED (hide only via `hidden: true`).
+// - `menuItems/{itemId}`:
+//   - Public `get`/`list` now requires `isRestaurantActive(restaurantId)` AND
+//     `existing().get('visible', false) == true` AND `existing().get('deleted', false) != true`.
+//   - `allow create` for active owner (`isOwnerOf`) with strict shape validation,
+//     safe `imageUrl` allowlist (rejects `//`, `/\`, `http://`, `javascript:`, `data:`),
+//     max 10 sizes & 10 add-ons, soft-delete invariant (`!(deleted && visible)`),
+//     `updatedAt == request.time`, and `updatedBy == request.auth.uid`.
+//   - `allow update` for active owner (full validated edit/soft-delete/restore) OR
+//     active staff (`isStaffOf`) strictly restricted to `['soldOut', 'updatedAt', 'updatedBy']`
+//     on non-deleted items (`existing().get('deleted', false) != true`).
+//   - `allow delete` remains DENIED (soft delete: `visible: false, deleted: true`).
+// - `restaurants`, `orders`, `customers`, `users`, and `isActiveUser()` are unchanged from M6.
 // =============================================================================
 
 service cloud.firestore {
@@ -358,6 +357,87 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // M7 Menu Management Validation Helpers (owner CRUD + staff soldOut toggle)
+    // -------------------------------------------------------------------------
+    function isValidOptionEntry(entry) {
+      let keys = ['label', 'price'];
+      return entry is map
+        && entry.keys().hasOnly(keys)
+        && entry.keys().hasAll(keys)
+        && entry.label is string && entry.label.size() >= 1 && entry.label.size() <= 80
+        && entry.price is number && entry.price >= 0 && entry.price <= 100000;
+    }
+
+    function areAllOptionsValid(list, maxSize) {
+      return list is list
+        && list.size() <= maxSize
+        && (list.size() < 1 || isValidOptionEntry(list[0]))
+        && (list.size() < 2 || isValidOptionEntry(list[1]))
+        && (list.size() < 3 || isValidOptionEntry(list[2]))
+        && (list.size() < 4 || isValidOptionEntry(list[3]))
+        && (list.size() < 5 || isValidOptionEntry(list[4]))
+        && (list.size() < 6 || isValidOptionEntry(list[5]))
+        && (list.size() < 7 || isValidOptionEntry(list[6]))
+        && (list.size() < 8 || isValidOptionEntry(list[7]))
+        && (list.size() < 9 || isValidOptionEntry(list[8]))
+        && (list.size() < 10 || isValidOptionEntry(list[9]));
+    }
+
+    function isValidImageUrl(url) {
+      return url == ''
+        || url.matches('^/[^/\\\\\\s][^\\s]*$')
+        || url.matches('^https://[^\\s]+$');
+    }
+
+    function isValidCategoryDoc(data) {
+      let allowedKeys = ['name', 'order', 'hidden', 'updatedAt', 'updatedBy'];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(['name', 'order', 'hidden'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && data.hidden is bool
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && (!('updatedBy' in data) || data.updatedBy == request.auth.uid);
+    }
+
+    function isValidMenuItemDoc(restaurantId, data) {
+      let allowedKeys = [
+        'name', 'categoryId', 'description', 'ingredients', 'price',
+        'imageUrl', 'sizes', 'addons', 'calories', 'visible', 'soldOut',
+        'deleted', 'updatedAt', 'updatedBy'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(['name', 'categoryId', 'price', 'visible', 'soldOut'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidId(data.categoryId)
+        && exists(/databases/$(database)/documents/restaurants/$(restaurantId)/categories/$(data.categoryId))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('ingredients' in data) || (data.ingredients is string && data.ingredients.size() <= 400))
+        && data.price is number && data.price >= 0 && data.price <= 100000
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500 && isValidImageUrl(data.imageUrl)))
+        && (!('sizes' in data) || areAllOptionsValid(data.sizes, 10))
+        && (!('addons' in data) || areAllOptionsValid(data.addons, 10))
+        && (!('calories' in data) || data.calories == null || (data.calories is number && data.calories >= 0 && data.calories <= 10000))
+        && data.visible is bool
+        && data.soldOut is bool
+        && (!('deleted' in data) || data.deleted is bool)
+        && !(data.get('deleted', false) == true && data.visible == true)
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && (!('updatedBy' in data) || data.updatedBy == request.auth.uid);
+    }
+
+    function isValidStaffSoldOutUpdate(restaurantId) {
+      let prev = existing();
+      let next = incoming();
+      return isStaffOf(restaurantId)
+        && prev.get('deleted', false) != true
+        && next.diff(prev).affectedKeys().hasOnly(['soldOut', 'updatedAt', 'updatedBy'])
+        && next.soldOut is bool
+        && next.updatedAt == request.time
+        && next.updatedBy == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
     // Restaurants (tenant root)
     // -------------------------------------------------------------------------
     match /restaurants/{restaurantId} {
@@ -381,7 +461,8 @@ service cloud.firestore {
             || incoming().deviceLastSeenAt == request.time);
 
       // -----------------------------------------------------------------------
-      // Categories subcollection (public read of non-hidden categories only)
+      // Categories subcollection (public read of non-hidden categories;
+      // M7: owner-only create/update, delete denied — hide only)
       // -----------------------------------------------------------------------
       match /categories/{categoryId} {
         allow get: if isValidId(restaurantId) && isValidId(categoryId) && (
@@ -396,26 +477,52 @@ service cloud.firestore {
           || isStaffOf(restaurantId)
           || isAdmin();
 
-        allow create, update, delete: if false;
+        allow create, update: if isValidId(restaurantId) && isValidId(categoryId)
+          && isOwnerOf(restaurantId)
+          && isValidCategoryDoc(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().updatedBy == request.auth.uid;
+
+        allow delete: if false;
       }
 
       // -----------------------------------------------------------------------
-      // Menu items subcollection (public read of visible items only)
+      // Menu items subcollection (public read of visible non-deleted items;
+      // M7: owner CRUD/soft-delete/restore, staff soldOut-only toggle, delete denied)
       // -----------------------------------------------------------------------
       match /menuItems/{itemId} {
         allow get: if isValidId(restaurantId) && isValidId(itemId) && (
-          (isRestaurantActive(restaurantId) && existing().visible == true)
+          (isRestaurantActive(restaurantId)
+            && existing().get('visible', false) == true
+            && existing().get('deleted', false) != true)
           || isOwnerOf(restaurantId)
           || isStaffOf(restaurantId)
           || isAdmin()
         );
 
-        allow list: if (isRestaurantActive(restaurantId) && existing().visible == true)
+        allow list: if (isRestaurantActive(restaurantId)
+            && existing().get('visible', false) == true
+            && existing().get('deleted', false) != true)
           || isOwnerOf(restaurantId)
           || isStaffOf(restaurantId)
           || isAdmin();
 
-        allow create, update, delete: if false;
+        allow create: if isValidId(restaurantId) && isValidId(itemId)
+          && isOwnerOf(restaurantId)
+          && isValidMenuItemDoc(restaurantId, incoming())
+          && incoming().updatedAt == request.time
+          && incoming().updatedBy == request.auth.uid;
+
+        allow update: if isValidId(restaurantId) && isValidId(itemId)
+          && (
+            (isOwnerOf(restaurantId)
+              && isValidMenuItemDoc(restaurantId, incoming())
+              && incoming().updatedAt == request.time
+              && incoming().updatedBy == request.auth.uid)
+            || isValidStaffSoldOutUpdate(restaurantId)
+          );
+
+        allow delete: if false;
       }
 
       // -----------------------------------------------------------------------

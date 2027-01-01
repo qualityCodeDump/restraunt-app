@@ -49,10 +49,12 @@ import {
   getRestaurantById,
   getRestaurantBySlug,
   getTenantCustomerProfile,
+  getVisibleCategories,
   getVisibleMenuItems,
   upsertOwnUserProfile,
   upsertTenantCustomerProfile,
 } from '../lib/firestore';
+import { filterPublicMenuItems } from '../lib/menuManagement';
 import { checkDeliveryRadius } from '../lib/geo';
 import {
   OrderType,
@@ -127,12 +129,14 @@ export function CustomerCheckoutPage() {
       setRevalidating(true);
       setRevalidationError(null);
       try {
-        const [freshRestaurant, freshItems] = await Promise.all([
+        const [freshRestaurant, freshCategories, rawFreshItems] = await Promise.all([
           getRestaurantById(targetCart.restaurantId, { fromServer: true }),
+          getVisibleCategories(targetCart.restaurantId, { fromServer: true }),
           getVisibleMenuItems(targetCart.restaurantId, { fromServer: true }),
         ]);
         if (reqId !== revalidationReqIdRef.current) return null;
         if (freshRestaurant) setRestaurant(freshRestaurant);
+        const freshItems = filterPublicMenuItems(rawFreshItems, freshCategories);
         setItems(freshItems);
         const result = revalidateCart(targetCart, freshRestaurant, freshItems);
         setRevalidation(result);

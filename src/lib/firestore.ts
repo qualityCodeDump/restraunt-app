@@ -15,6 +15,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type DocumentData,
   type DocumentSnapshot,
   type QueryDocumentSnapshot,
@@ -22,6 +23,11 @@ import {
 import type { PendingOrderWritePayload } from './checkout';
 import { db } from './firebase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
+import {
+  filterPublicMenuItems,
+  type CategoryInputDraft,
+  type NormalizedMenuItemWrite,
+} from './menuManagement';
 import {
   COLLECTION_PATHS,
   OrderStatus,
@@ -103,6 +109,8 @@ function mapCategoryDoc(snap: QueryDocumentSnapshot<DocumentData>): CategoryDoc 
     name: String(data.name ?? ''),
     order: Number(data.order ?? 0),
     hidden: Boolean(data.hidden ?? false),
+    updatedAt: data.updatedAt as Timestamp | undefined,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
   };
 }
 
@@ -137,8 +145,11 @@ function mapMenuItemDoc(snap: QueryDocumentSnapshot<DocumentData>): MenuItemDoc 
     sizes: normalizeOptionList(data.sizes) as MenuItemSize[],
     addons: normalizeOptionList(data.addons) as MenuItemAddon[],
     calories: typeof data.calories === 'number' ? data.calories : null,
-    visible: Boolean(data.visible ?? true),
+    visible: Boolean(data.visible ?? false),
     soldOut: Boolean(data.soldOut ?? false),
+    deleted: Boolean(data.deleted ?? false),
+    updatedAt: data.updatedAt as Timestamp | undefined,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
   };
 }
 
@@ -193,8 +204,37 @@ export async function getRestaurantById(
 }
 
 /**
+ * Re-reads bounded non-hidden categories (limit 50) for public menu rendering
+ * and M7 hidden-category cart revalidation.
+ * Pass `{ fromServer: true }` to bypass cache during live cart/checkout revalidation.
+ */
+export async function getVisibleCategories(
+  restaurantId: string,
+  options?: { fromServer?: boolean }
+): Promise<CategoryDoc[]> {
+  if (!restaurantId || !restaurantId.trim()) return [];
+  const categoriesPath = COLLECTION_PATHS.categories(restaurantId);
+  try {
+    const categoriesQuery = query(
+      collection(db, categoriesPath),
+      where('hidden', '==', false),
+      limit(QUERY_LIMITS.CATEGORIES_PUBLIC)
+    );
+    const categoriesSnap = options?.fromServer
+      ? await getDocsFromServer(categoriesQuery)
+      : await getDocs(categoriesQuery);
+    return categoriesSnap.docs
+      .map(mapCategoryDoc)
+      .filter((c) => !c.hidden)
+      .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, categoriesPath);
+  }
+}
+
+/**
  * Re-reads bounded visible menu items (limit 100) for cart/checkout revalidation.
- * Preferred over per-item getDoc to avoid 403 permission errors on hidden items.
+ * Applies a defensive customer-side filter excluding `deleted === true` and `visible !== true`.
  * Pass `{ fromServer: true }` to bypass the Firestore client cache and always read live server state.
  */
 export async function getVisibleMenuItems(
@@ -214,6 +254,7 @@ export async function getVisibleMenuItems(
       : await getDocs(itemsQuery);
     return itemsSnap.docs
       .map(mapMenuItemDoc)
+      .filter((item) => item.visible === true && item.deleted !== true)
       .sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, itemsPath);
@@ -221,7 +262,7 @@ export async function getVisibleMenuItems(
 }
 
 /**
- * Loads public non-hidden categories and visible menu items for an active restaurant.
+ * Loads public non-hidden categories and visible non-deleted menu items for an active restaurant.
  * Uses bounded one-time reads only (zero realtime listeners).
  */
 export async function getPublicMenu(restaurant: RestaurantDoc): Promise<PublicMenuPayload> {
@@ -229,25 +270,243 @@ export async function getPublicMenu(restaurant: RestaurantDoc): Promise<PublicMe
     return { restaurant, categories: [], items: [] };
   }
 
-  const categoriesPath = COLLECTION_PATHS.categories(restaurant.id);
-  let categories: CategoryDoc[] = [];
+  const [categories, rawItems] = await Promise.all([
+    getVisibleCategories(restaurant.id),
+    getVisibleMenuItems(restaurant.id),
+  ]);
+  const items = filterPublicMenuItems(rawItems, categories);
+  return { restaurant, categories, items };
+}
 
+// -----------------------------------------------------------------------------
+// M7 Menu Management (Owner CRUD + Staff soldOut-only toggle)
+// IMPORTANT: Every write uses `serverTimestamp()` for `updatedAt` (matches
+// `request.time` in firestore.rules) and `actorUid` for `updatedBy`.
+// -----------------------------------------------------------------------------
+
+export interface ManagementMenuPayload {
+  categories: CategoryDoc[];
+  items: MenuItemDoc[];
+}
+
+/**
+ * Bounded server fetch for `/restaurant/menu` (owner/staff).
+ * Returns ALL categories (including `hidden: true`) and ALL menu items
+ * (including `visible: false` and `deleted: true`). UI handles the "Show deleted" toggle.
+ */
+export async function getRestaurantMenuForManagement(
+  restaurantId: string
+): Promise<ManagementMenuPayload> {
+  if (!restaurantId.trim()) return { categories: [], items: [] };
+  const categoriesPath = COLLECTION_PATHS.categories(restaurantId);
+  const itemsPath = COLLECTION_PATHS.menuItems(restaurantId);
   try {
-    const categoriesQuery = query(
-      collection(db, categoriesPath),
-      where('hidden', '==', false),
-      limit(QUERY_LIMITS.CATEGORIES_PUBLIC)
-    );
-    const categoriesSnap = await getDocs(categoriesQuery);
-    categories = categoriesSnap.docs
+    const [categoriesSnap, itemsSnap] = await Promise.all([
+      getDocsFromServer(
+        query(collection(db, categoriesPath), limit(QUERY_LIMITS.CATEGORIES_PUBLIC))
+      ),
+      getDocsFromServer(
+        query(collection(db, itemsPath), limit(QUERY_LIMITS.MENU_ITEMS_PUBLIC))
+      ),
+    ]);
+    const categories = categoriesSnap.docs
       .map(mapCategoryDoc)
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    const items = itemsSnap.docs
+      .map(mapMenuItemDoc)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { categories, items };
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, categoriesPath);
+    handleFirestoreError(error, OperationType.LIST, itemsPath);
   }
+}
 
-  const items = await getVisibleMenuItems(restaurant.id);
-  return { restaurant, categories, items };
+export async function createCategory(
+  restaurantId: string,
+  categoryId: string,
+  actorUid: string,
+  draft: CategoryInputDraft
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.categories(restaurantId)}/${categoryId}`;
+  try {
+    await setDoc(doc(db, COLLECTION_PATHS.categories(restaurantId), categoryId), {
+      name: draft.name,
+      order: draft.order,
+      hidden: draft.hidden,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCategory(
+  restaurantId: string,
+  categoryId: string,
+  actorUid: string,
+  patch: Partial<CategoryInputDraft>
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.categories(restaurantId)}/${categoryId}`;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+    updatedBy: actorUid,
+  };
+  if (patch.name !== undefined) payload.name = patch.name;
+  if (patch.order !== undefined) payload.order = patch.order;
+  if (patch.hidden !== undefined) payload.hidden = patch.hidden;
+  try {
+    await updateDoc(doc(db, COLLECTION_PATHS.categories(restaurantId), categoryId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function reorderCategories(
+  restaurantId: string,
+  actorUid: string,
+  updates: readonly { id: string; order: number }[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  const path = COLLECTION_PATHS.categories(restaurantId);
+  try {
+    const batch = writeBatch(db);
+    for (const entry of updates) {
+      batch.update(doc(db, path, entry.id), {
+        order: entry.order,
+        updatedAt: serverTimestamp(),
+        updatedBy: actorUid,
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function createMenuItem(
+  restaurantId: string,
+  itemId: string,
+  actorUid: string,
+  data: NormalizedMenuItemWrite
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.menuItems(restaurantId)}/${itemId}`;
+  try {
+    await setDoc(doc(db, COLLECTION_PATHS.menuItems(restaurantId), itemId), {
+      name: data.name,
+      categoryId: data.categoryId,
+      description: data.description,
+      ingredients: data.ingredients,
+      price: data.price,
+      imageUrl: data.imageUrl,
+      sizes: data.sizes,
+      addons: data.addons,
+      calories: data.calories,
+      visible: data.visible,
+      soldOut: data.soldOut,
+      deleted: data.deleted,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMenuItem(
+  restaurantId: string,
+  itemId: string,
+  actorUid: string,
+  data: NormalizedMenuItemWrite
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.menuItems(restaurantId)}/${itemId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_PATHS.menuItems(restaurantId), itemId), {
+      name: data.name,
+      categoryId: data.categoryId,
+      description: data.description,
+      ingredients: data.ingredients,
+      price: data.price,
+      imageUrl: data.imageUrl,
+      sizes: data.sizes,
+      addons: data.addons,
+      calories: data.calories,
+      visible: data.visible,
+      soldOut: data.soldOut,
+      deleted: data.deleted,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Staff-allowed (and owner-allowed) one-tap sold-out toggle.
+ * Updates STRICTLY `['soldOut', 'updatedAt', 'updatedBy']` with `serverTimestamp()`
+ * so `isValidStaffSoldOutUpdate` passes without touching prices/visibility/metadata.
+ */
+export async function toggleMenuItemSoldOut(
+  restaurantId: string,
+  itemId: string,
+  actorUid: string,
+  nextSoldOut: boolean
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.menuItems(restaurantId)}/${itemId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_PATHS.menuItems(restaurantId), itemId), {
+      soldOut: nextSoldOut,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Owner soft-delete: removes item from public menu (`visible: false, deleted: true`).
+ * Placed orders remain untouched because items are embedded snapshots.
+ */
+export async function softDeleteMenuItem(
+  restaurantId: string,
+  itemId: string,
+  actorUid: string
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.menuItems(restaurantId)}/${itemId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_PATHS.menuItems(restaurantId), itemId), {
+      visible: false,
+      deleted: true,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Owner restore: clears `deleted: false` while keeping `visible: false` so Owner
+ * can review the item before publishing it back to the customer menu.
+ */
+export async function restoreMenuItem(
+  restaurantId: string,
+  itemId: string,
+  actorUid: string
+): Promise<void> {
+  const path = `${COLLECTION_PATHS.menuItems(restaurantId)}/${itemId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_PATHS.menuItems(restaurantId), itemId), {
+      deleted: false,
+      visible: false,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 function mapOrderDoc(snap: DocumentSnapshot<DocumentData>): OrderDoc {
