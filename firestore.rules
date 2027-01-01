@@ -56,8 +56,7 @@ service cloud.firestore {
     }
 
     function approxEqual(a, b) {
-      let diff = a - b;
-      return diff < 0.01 && diff > -0.01;
+      return (a - b) < 0.01 && (b - a) < 0.01;
     }
 
     // Active user gate: checks both JWT custom claim `deactivated` and
@@ -68,7 +67,7 @@ service cloud.firestore {
         && (!('deactivated' in request.auth.token) || request.auth.token.deactivated != true)
         && (
           !exists(/databases/$(database)/documents/users/$(request.auth.uid))
-          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active != false
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('active', true) != false
         );
     }
 
@@ -119,7 +118,7 @@ service cloud.firestore {
 
     function isValidOrderItem(item, itemKeys) {
       return item is map
-        && item.size() == 8
+        && item.keys().hasOnly(itemKeys)
         && item.keys().hasAll(itemKeys)
         && item.itemId is string && item.itemId.size() >= 1 && item.itemId.size() <= 128
         && item.name is string && item.name.size() >= 1 && item.name.size() <= 200
@@ -163,6 +162,11 @@ service cloud.firestore {
         + (sz >= 10 ? items[9].lineTotal : 0);
     }
 
+    function isValidOrderSubtotal(items, subtotal) {
+      let sum = sumOrderLineTotals(items);
+      return approxEqual(sum, subtotal);
+    }
+
     function isValidPendingOrderCreate(restaurantId, orderId) {
       let rest = get(/databases/$(database)/documents/restaurants/$(restaurantId)).data;
       let data = incoming();
@@ -195,7 +199,7 @@ service cloud.firestore {
         && data.items is list
         && areAllOrderItemsValid(data.items)
         && data.subtotal is number && data.subtotal >= 0
-        && approxEqual(sumOrderLineTotals(data.items), data.subtotal)
+        && isValidOrderSubtotal(data.items, data.subtotal)
         && data.deliveryFee is number && data.deliveryFee >= 0
         && data.total is number && data.total >= 0
         && approxEqual(data.subtotal + data.deliveryFee, data.total)
@@ -372,7 +376,7 @@ service cloud.firestore {
             && next.items is list
             && areAllOrderItemsValid(next.items)
             && next.subtotal is number && next.subtotal >= 0
-            && approxEqual(sumOrderLineTotals(next.items), next.subtotal)
+            && isValidOrderSubtotal(next.items, next.subtotal)
             && next.total is number && next.total >= 0
             && approxEqual(next.subtotal + prev.deliveryFee, next.total)
             && isValidStatusHistoryAppend(prev, next, prev.status, prev.status, true))
