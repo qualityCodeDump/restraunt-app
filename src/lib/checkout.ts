@@ -293,6 +293,9 @@ export type SubmitOrderOutcome =
       message: string;
     };
 
+const RULES_REJECTED_ORDER_MESSAGE =
+  'The order was rejected by security rules. Confirm the restaurant is open, prices are current, and your account is active.';
+
 /**
  * Creates a pending order using deterministic doc ID `requestId` (`setDoc`, never `addDoc`).
  * On `permission-denied` (e.g., double tap / retry hitting existing doc where `update` is denied)
@@ -341,6 +344,16 @@ export async function submitOrderWithIdempotency(
             message: 'Your session expired while checking your order. Sign in again to retry safely.',
           };
         }
+        if (
+          code === 'permission-denied' &&
+          getFirebaseErrorCode(checkError) === 'permission-denied'
+        ) {
+          return {
+            status: 'error',
+            orderId,
+            message: RULES_REJECTED_ORDER_MESSAGE,
+          };
+        }
         return {
           status: 'network_uncertain',
           orderId,
@@ -363,10 +376,7 @@ export async function submitOrderWithIdempotency(
     return {
       status: 'error',
       orderId,
-      message:
-        code === 'permission-denied'
-          ? 'The order was rejected by security rules. Confirm the restaurant is open, prices are current, and your account is active.'
-          : rawMessage,
+      message: code === 'permission-denied' ? RULES_REJECTED_ORDER_MESSAGE : rawMessage,
     };
   }
 }

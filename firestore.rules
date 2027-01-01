@@ -56,7 +56,8 @@ service cloud.firestore {
     }
 
     function approxEqual(a, b) {
-      return (a - b) < 0.01 && (b - a) < 0.01;
+      let diff = a - b;
+      return diff < 0.01 && diff > -0.01;
     }
 
     // Active user gate: checks both JWT custom claim `deactivated` and
@@ -116,10 +117,9 @@ service cloud.firestore {
         && addr.lng is number && addr.lng >= -180 && addr.lng <= 180;
     }
 
-    function isValidOrderItem(item) {
-      let itemKeys = ['itemId', 'name', 'sizeLabel', 'addons', 'unitPrice', 'quantity', 'note', 'lineTotal'];
+    function isValidOrderItem(item, itemKeys) {
       return item is map
-        && item.keys().hasOnly(itemKeys)
+        && item.size() == 8
         && item.keys().hasAll(itemKeys)
         && item.itemId is string && item.itemId.size() >= 1 && item.itemId.size() <= 128
         && item.name is string && item.name.size() >= 1 && item.name.size() <= 200
@@ -133,31 +133,34 @@ service cloud.firestore {
     }
 
     function areAllOrderItemsValid(items) {
-      return items.size() >= 1
-        && items.size() <= 10
-        && isValidOrderItem(items[0])
-        && (items.size() < 2 || isValidOrderItem(items[1]))
-        && (items.size() < 3 || isValidOrderItem(items[2]))
-        && (items.size() < 4 || isValidOrderItem(items[3]))
-        && (items.size() < 5 || isValidOrderItem(items[4]))
-        && (items.size() < 6 || isValidOrderItem(items[5]))
-        && (items.size() < 7 || isValidOrderItem(items[6]))
-        && (items.size() < 8 || isValidOrderItem(items[7]))
-        && (items.size() < 9 || isValidOrderItem(items[8]))
-        && (items.size() < 10 || isValidOrderItem(items[9]));
+      let sz = items.size();
+      let itemKeys = ['itemId', 'name', 'sizeLabel', 'addons', 'unitPrice', 'quantity', 'note', 'lineTotal'];
+      return sz >= 1
+        && sz <= 10
+        && isValidOrderItem(items[0], itemKeys)
+        && (sz < 2 || isValidOrderItem(items[1], itemKeys))
+        && (sz < 3 || isValidOrderItem(items[2], itemKeys))
+        && (sz < 4 || isValidOrderItem(items[3], itemKeys))
+        && (sz < 5 || isValidOrderItem(items[4], itemKeys))
+        && (sz < 6 || isValidOrderItem(items[5], itemKeys))
+        && (sz < 7 || isValidOrderItem(items[6], itemKeys))
+        && (sz < 8 || isValidOrderItem(items[7], itemKeys))
+        && (sz < 9 || isValidOrderItem(items[8], itemKeys))
+        && (sz < 10 || isValidOrderItem(items[9], itemKeys));
     }
 
     function sumOrderLineTotals(items) {
+      let sz = items.size();
       return items[0].lineTotal
-        + (items.size() >= 2 ? items[1].lineTotal : 0)
-        + (items.size() >= 3 ? items[2].lineTotal : 0)
-        + (items.size() >= 4 ? items[3].lineTotal : 0)
-        + (items.size() >= 5 ? items[4].lineTotal : 0)
-        + (items.size() >= 6 ? items[5].lineTotal : 0)
-        + (items.size() >= 7 ? items[6].lineTotal : 0)
-        + (items.size() >= 8 ? items[7].lineTotal : 0)
-        + (items.size() >= 9 ? items[8].lineTotal : 0)
-        + (items.size() >= 10 ? items[9].lineTotal : 0);
+        + (sz >= 2 ? items[1].lineTotal : 0)
+        + (sz >= 3 ? items[2].lineTotal : 0)
+        + (sz >= 4 ? items[3].lineTotal : 0)
+        + (sz >= 5 ? items[4].lineTotal : 0)
+        + (sz >= 6 ? items[5].lineTotal : 0)
+        + (sz >= 7 ? items[6].lineTotal : 0)
+        + (sz >= 8 ? items[7].lineTotal : 0)
+        + (sz >= 9 ? items[8].lineTotal : 0)
+        + (sz >= 10 ? items[9].lineTotal : 0);
     }
 
     function isValidPendingOrderCreate(restaurantId, orderId) {
