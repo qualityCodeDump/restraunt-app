@@ -93,7 +93,7 @@ Uses Node 24 built-in `crypto` and `fetch` against the Firestore REST API (no `f
    *(Safe to re-run — uses idempotent `PATCH` upserts.)*
 
 This seeds two tenants into `ai-studio-restaurantorderi-032b5ea4-693b-427f-9cab-7f2c6b64281d`:
-- **Tenant A** (`tenant-a`, slug `demo-restaurant`): active, 2 visible categories + 1 hidden category, 5 menu items (including 1 `soldOut: true` and 1 `visible: false`), 1 sample order, 1 sample customer.
+- **Tenant A** (`tenant-a`, slug `demo-restaurant`): active, 2 visible categories + 1 hidden category, 5 menu items (including 1 `soldOut: true` and 1 `visible: false`), 2 sample orders (`ord-seed-a1` 1-item takeaway, `ord-seed-a2` 2-item delivery reference shape — service account bypasses rules), 1 sample customer.
 - **Tenant B** (`tenant-b`, slug `other-restaurant`): active, 1 visible category, 2 items, 1 sample order.
 - **Inactive user fixture** (`users/user-seed-inactive`, `active: false`).
 
@@ -131,6 +131,16 @@ Runs 10 unauthenticated REST checks confirming public reads succeed (`200`), whi
 - Because `scripts/seed-m1.mjs` sets `deviceLastSeenAt` to `now` once, `/customer/demo-restaurant` shows **Open now** immediately after seeding and transitions to **`paused_offline` ("Temporarily unavailable") after ~3 minutes**.
   - To test the **Open now → Cart verified** path, re-run `node scripts/seed-m1.mjs` (with your local `roles/datastore.user` key) and reload `/customer/demo-restaurant`.
   - To test the **blocked checkout** path, wait >3 minutes and open the cart drawer (cart remains editable and saved).
+
+### Optional checkout debug logging (disabled by default)
+
+To inspect the exact outgoing order payload and full Firestore error (`code`, `message`) on checkout failure, run in browser DevTools:
+
+```js
+localStorage.setItem('debug_checkout', '1');
+```
+
+Retry **Place order** and inspect the `[debug_checkout]` `console.error` entries. Turn it off afterward with `localStorage.removeItem('debug_checkout')`.
 
 ---
 

@@ -296,11 +296,22 @@ export type SubmitOrderOutcome =
 const RULES_REJECTED_ORDER_MESSAGE =
   'The order was rejected by security rules. Confirm the restaurant is open, prices are current, and your account is active.';
 
+function isCheckoutDebugEnabled(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem('debug_checkout') === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Creates a pending order using deterministic doc ID `requestId` (`setDoc`, never `addDoc`).
  * On `permission-denied` (e.g., double tap / retry hitting existing doc where `update` is denied)
  * or network-like error, reads the doc via `getDocFromServer` to confirm whether this exact
  * customer's order already exists before surfacing an error.
+ *
+ * Opt-in diagnostics: set `localStorage.setItem('debug_checkout', '1')` in DevTools to log
+ * the exact outgoing payload and full Firestore error (`code`, `message`) via `console.error`.
  */
 export async function submitOrderWithIdempotency(
   restaurantId: string,
@@ -309,11 +320,31 @@ export async function submitOrderWithIdempotency(
   onCheckingExisting?: () => void
 ): Promise<SubmitOrderOutcome> {
   const orderId = payload.requestId;
+  const debug = isCheckoutDebugEnabled();
+
+  if (debug) {
+    console.error('[debug_checkout] outgoing pending order create', {
+      path: `restaurants/${restaurantId}/orders/${orderId}`,
+      restaurantId,
+      orderId,
+      payload,
+    });
+  }
 
   try {
     await deps.writeOrder(restaurantId, orderId, payload);
     return { status: 'created', orderId };
   } catch (error) {
+    const code = getFirebaseErrorCode(error);
+    if (debug) {
+      console.error('[debug_checkout] writeOrder failed', {
+        path: `restaurants/${restaurantId}/orders/${orderId}`,
+        code: code || (typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : ''),
+        message: error instanceof Error ? error.message : String(error),
+        error,
+      });
+    }
+
     if (isAuthExpiredError(error)) {
       return {
         status: 'auth_expired',
@@ -322,7 +353,6 @@ export async function submitOrderWithIdempotency(
       };
     }
 
-    const code = getFirebaseErrorCode(error);
     const shouldCheckExisting = code === 'permission-denied' || isNetworkLikeError(error);
 
     if (shouldCheckExisting) {
@@ -337,6 +367,14 @@ export async function submitOrderWithIdempotency(
           return { status: 'already_exists', orderId };
         }
       } catch (checkError) {
+        if (debug) {
+          console.error('[debug_checkout] readOrder check failed', {
+            path: `restaurants/${restaurantId}/orders/${orderId}`,
+            code: getFirebaseErrorCode(checkError),
+            message: checkError instanceof Error ? checkError.message : String(checkError),
+            error: checkError,
+          });
+        }
         if (isAuthExpiredError(checkError)) {
           return {
             status: 'auth_expired',

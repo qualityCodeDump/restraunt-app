@@ -399,6 +399,65 @@ const seedDocs = [
       updatedBy: 'cust-seed-a1',
     },
   },
+  // Reference 2-item Delivery order (bypasses Security Rules — shape reference only)
+  {
+    path: 'restaurants/tenant-a/orders/ord-seed-a2',
+    data: {
+      requestId: 'ord-seed-a2',
+      customerId: 'cust-seed-a1',
+      customerName: 'Test Customer A',
+      customerPhone: '+91 90000 00001',
+      type: 'delivery',
+      address: {
+        label: 'Home',
+        flatOrHouse: '12B',
+        street: '100 Feet Road, Indiranagar',
+        landmark: 'Opposite Metro Pillar 45',
+        lat: 12.9716,
+        lng: 77.5946,
+      },
+      items: [
+        {
+          itemId: 'item-a-1',
+          name: 'Paneer Tikka',
+          sizeLabel: 'Regular (6 pcs)',
+          addons: [{ label: 'Extra Mint Chutney', price: 25 }],
+          unitPrice: 285,
+          quantity: 1,
+          note: 'Medium spice',
+          lineTotal: 285,
+        },
+        {
+          itemId: 'item-a-2',
+          name: 'Crispy Corn Chaat',
+          sizeLabel: null,
+          addons: [],
+          unitPrice: 190,
+          quantity: 2,
+          note: '',
+          lineTotal: 380,
+        },
+      ],
+      subtotal: 665,
+      deliveryFee: 40,
+      total: 705,
+      status: 'pending',
+      paymentStatus: 'due',
+      expiresAt: ts(expiresIso),
+      extendedOnce: false,
+      statusHistory: [
+        {
+          from: null,
+          to: 'pending',
+          updatedBy: 'cust-seed-a1',
+          updatedAt: ts(nowIso),
+        },
+      ],
+      createdAt: ts(nowIso),
+      updatedAt: ts(nowIso),
+      updatedBy: 'cust-seed-a1',
+    },
+  },
   {
     path: 'restaurants/tenant-a/customers/cust-seed-a1',
     data: {
@@ -542,6 +601,14 @@ async function main() {
   const accessToken = await getAccessToken();
   for (const doc of seedDocs) {
     await upsertDoc(accessToken, doc.path, doc.data);
+  }
+
+  const refTwoItemOrder = seedDocs.find((d) => d.path === 'restaurants/tenant-a/orders/ord-seed-a2');
+  if (refTwoItemOrder) {
+    console.log('\n[seed-m1] Reference 2-item order (bypasses rules — reference only):');
+    console.log('  Doc ID: ord-seed-a2');
+    console.log('  Path:   restaurants/tenant-a/orders/ord-seed-a2');
+    console.log(JSON.stringify(refTwoItemOrder.data, null, 2));
   }
 
   console.log('\n[seed-m1] Seed complete (idempotent). Test these URLs:');
